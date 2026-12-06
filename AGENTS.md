@@ -16,3 +16,6 @@ This repository follows the **Conductor** specification-driven workflow under `c
 - Pure functional core / thin I/O shell; max 1 level of `if`/`match` nesting; zero `continue` or `break`.
 - Confine wall-clock reads to `SystemClock` (`vd_types::time::Clock` in Rust; `src/clock.ts` in `web/`).
 - Separate `tests/` files only (no inline `#[cfg(test)]` or `mod.rs`); strictly `LF` (`\n`) line endings; pass format, lint, and test gates before finishing.
+
+## Workspace Maintenance
+- **Slow Rust builds/tests:** Accumulated incremental/build artifacts in `target/` slow `cargo` down over time; if builds or tests get sluggish, run `cargo clean` (or remove stale target artifacts) as a first suspect.
