@@ -19,3 +19,6 @@ Welcome to the **Velocidrone Simulator Racing Cup Tracker** Conductor workspace.
 - [Master Tracks Registry](./tracks.md)
   - [Track 1: Velocidrone WebSocket Protocol Capture & Cargo Workspace Skeleton](./tracks/ws_protocol_capture_20261206/index.md)
   - [Track 2: Canonical `vd-types` Contract & Velocidrone Wire Parser](./tracks/vd_types_contract_20261206/index.md)
+  - [Track 3: Pure Synchronous Race Engine (`vd-core`)](./tracks/vd_core_engine_20261206/index.md)
+  - [Track 4: Persistence, Local HTTP/WS Server & Firebase RTDB Sink (`vd-sinks`)](./tracks/vd_sinks_transport_20261206/index.md)
+  - [Track 5: Vue 3 Web App, Live Race Tracker & Static Cup Standings (`web/`)](./tracks/web_live_and_cup_20261206/index.md)

@@ -8,6 +8,9 @@ Status legend: `[ ]` Pending / New · `[~]` In Progress · `[x]` Completed
 
 - [x] **Track: ws_protocol_capture_20261206** — Cargo workspace skeleton, Velocidrone WebSocket raw `.jsonl` capture CLI, live operator markers, and offline protocol inspector (`./tracks/ws_protocol_capture_20261206/`)
 - [x] **Track: vd_types_contract_20261206** — Canonical `vd-types` domain/export contract (`ts-rs`) and defensive Velocidrone wire parser in `vd-protocol` verified against real `.jsonl` fixtures (`./tracks/vd_types_contract_20261206/`)
+- [ ] **Track: vd_core_engine_20261206** — Pure synchronous race engine & state reducer (`vd-core`): cumulative `racedata` diffing, Time Trials, Bump-Up Finals seeding + `proptest`, scoring, and real `.jsonl` replay (`./tracks/vd_core_engine_20261206/`)
+- [ ] **Track: vd_sinks_transport_20261206** — Atomic checkpoints, `EventResult` export, local `axum` HTTP/WS server, and 4 Hz coalesced Firebase RTDB REST publisher (`./tracks/vd_sinks_transport_20261206/`)
+- [ ] **Track: web_live_and_cup_20261206** — Vue 3 + Vite + TypeScript frontend (`web/`): build-time Cup Standings SSG, `/races/:raceSlug`, `RaceFeedAdapter`, and animated `/live` tracker (`./tracks/web_live_and_cup_20261206/`)
 
 ---
 
