@@ -14,7 +14,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use url::Url;
 use vd_types::time::{Clock, ElapsedMicros, UnixMicros};
 
-use crate::envelope::CaptureEvent;
+use crate::envelope::{CaptureEvent, CaptureRecord};
 use crate::error::ProtocolError;
 use crate::rate_monitor::{RateMonitorConfig, RateWindow, evaluate_frame_rate};
 use crate::storage::CaptureWriter;
@@ -148,6 +148,7 @@ enum ReconnectStep {
 struct SessionState<C: Clock> {
     writer: CaptureWriter<BufWriter<File>, C>,
     notify_tx: mpsc::UnboundedSender<CaptureNotification>,
+    frame_tap: Option<mpsc::UnboundedSender<CaptureRecord>>,
     rate_config: RateMonitorConfig,
     rate_window: RateWindow,
     total_frames: u64,
@@ -164,10 +165,17 @@ impl<C: Clock> SessionState<C> {
         let _ = self.notify_tx.send(event);
     }
 
+    async fn write_and_tap(&mut self, event: CaptureEvent) -> Result<CaptureRecord, ProtocolError> {
+        let record = self.writer.write_event(event).await?;
+        if let Some(tap) = &self.frame_tap {
+            let _ = tap.send(record.clone());
+        }
+        Ok(record)
+    }
+
     async fn record_marker(&mut self, note: String) -> Result<(), ProtocolError> {
         let record = self
-            .writer
-            .write_event(CaptureEvent::Marker { note: note.clone() })
+            .write_and_tap(CaptureEvent::Marker { note: note.clone() })
             .await?;
         self.total_markers = self.total_markers.saturating_add(1);
         self.notify(CaptureNotification::MarkerRecorded {
@@ -180,8 +188,7 @@ impl<C: Clock> SessionState<C> {
 
     async fn record_text_frame(&mut self, raw: &str) -> Result<(), ProtocolError> {
         let record = self
-            .writer
-            .write_event(CaptureEvent::WsText {
+            .write_and_tap(CaptureEvent::WsText {
                 raw: raw.to_owned(),
             })
             .await?;
@@ -196,10 +203,7 @@ impl<C: Clock> SessionState<C> {
     }
 
     async fn record_binary_frame(&mut self, bytes: &[u8]) -> Result<(), ProtocolError> {
-        let record = self
-            .writer
-            .write_event(CaptureEvent::from_bytes(bytes))
-            .await?;
+        let record = self.write_and_tap(CaptureEvent::from_bytes(bytes)).await?;
         let preview = match std::str::from_utf8(bytes) {
             Ok(text) => truncate_preview(text, DEFAULT_PREVIEW_CHARS),
             Err(_) => format!("<binary {} bytes>", bytes.len()),
@@ -265,11 +269,10 @@ impl<C: Clock> SessionState<C> {
         shutdown_rx: &mut watch::Receiver<bool>,
     ) -> Result<(), ProtocolError> {
         self.disconnect_count = self.disconnect_count.saturating_add(1);
-        self.writer
-            .write_event(CaptureEvent::Disconnected {
-                reason: reason.clone(),
-            })
-            .await?;
+        self.write_and_tap(CaptureEvent::Disconnected {
+            reason: reason.clone(),
+        })
+        .await?;
         self.notify(CaptureNotification::Disconnected { reason });
         let step = wait_before_reconnect(self, retry_interval, marker_rx, shutdown_rx).await?;
         if step == ReconnectStep::ShutdownRequested {
@@ -297,10 +300,23 @@ pub async fn run_capture_session<C: Clock>(
     config: CaptureConfig,
     clock: C,
     marker_rx: mpsc::Receiver<String>,
-    mut shutdown_rx: watch::Receiver<bool>,
+    shutdown_rx: watch::Receiver<bool>,
     notify_tx: mpsc::UnboundedSender<CaptureNotification>,
 ) -> Result<CaptureSummary, ProtocolError> {
-    let mut state = init_session_state(&config, clock, notify_tx).await?;
+    run_capture_session_with_tap(config, clock, marker_rx, shutdown_rx, notify_tx, None).await
+}
+
+/// Runs an auto-reconnecting `WebSocket` capture session while optionally tapping every
+/// persisted [`CaptureRecord`] into `frame_tap` after writing to disk.
+pub async fn run_capture_session_with_tap<C: Clock>(
+    config: CaptureConfig,
+    clock: C,
+    marker_rx: mpsc::Receiver<String>,
+    mut shutdown_rx: watch::Receiver<bool>,
+    notify_tx: mpsc::UnboundedSender<CaptureNotification>,
+    frame_tap: Option<mpsc::UnboundedSender<CaptureRecord>>,
+) -> Result<CaptureSummary, ProtocolError> {
+    let mut state = init_session_state(&config, clock, notify_tx, frame_tap).await?;
     let mut marker_opt = Some(marker_rx);
     if *shutdown_rx.borrow_and_update() {
         state.shutdown_requested = true;
@@ -324,11 +340,13 @@ async fn init_session_state<C: Clock>(
     config: &CaptureConfig,
     clock: C,
     notify_tx: mpsc::UnboundedSender<CaptureNotification>,
+    frame_tap: Option<mpsc::UnboundedSender<CaptureRecord>>,
 ) -> Result<SessionState<C>, ProtocolError> {
     let writer = CaptureWriter::create_file(&config.output_path, clock).await?;
     let mut state = SessionState {
         writer,
         notify_tx,
+        frame_tap,
         rate_config: config.rate_config,
         rate_window: RateWindow::default(),
         total_frames: 0,
@@ -342,8 +360,7 @@ async fn init_session_state<C: Clock>(
 
     let target_url = config.target_url.to_string();
     state
-        .writer
-        .write_event(CaptureEvent::SessionStarted {
+        .write_and_tap(CaptureEvent::SessionStarted {
             target_url: target_url.clone(),
             cli_version: config.cli_version.clone(),
         })
@@ -365,8 +382,7 @@ async fn finalize_session<C: Clock>(
     mut state: SessionState<C>,
 ) -> Result<CaptureSummary, ProtocolError> {
     let end_record = state
-        .writer
-        .write_event(CaptureEvent::SessionEnded {
+        .write_and_tap(CaptureEvent::SessionEnded {
             total_frames: state.total_frames,
         })
         .await?;
@@ -480,8 +496,7 @@ async fn handle_connected_socket<C: Clock>(
 
     let remote_addr = format_remote_addr(&ws_stream, target_url);
     state
-        .writer
-        .write_event(CaptureEvent::Connected {
+        .write_and_tap(CaptureEvent::Connected {
             remote_addr: remote_addr.clone(),
         })
         .await?;

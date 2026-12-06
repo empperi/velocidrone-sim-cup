@@ -11,7 +11,8 @@ pub mod replay;
 pub mod storage;
 
 pub use capture::{
-    CaptureConfig, CaptureNotification, CaptureSummary, run_capture_session, truncate_preview,
+    CaptureConfig, CaptureNotification, CaptureSummary, run_capture_session,
+    run_capture_session_with_tap, truncate_preview,
 };
 pub use envelope::{
     CAPTURE_SCHEMA_VERSION, CaptureEvent, CaptureRecord, build_record, parse_capture_record,

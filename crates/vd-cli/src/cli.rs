@@ -29,6 +29,127 @@ pub enum Commands {
     Capture(CaptureArgs),
     /// Analyze a recorded `.jsonl` capture file and summarize observed JSON shapes.
     Inspect(InspectArgs),
+    /// Orchestrate a live Velocidrone tournament event with TUI and live sinks.
+    Run(RunArgs),
+    /// Replay a recorded `.jsonl` capture through the live tournament engine and sinks.
+    Replay(ReplayArgs),
+    /// Resume an interrupted event from a `session_checkpoint.json` file.
+    Resume(ResumeArgs),
+}
+
+/// Arguments for the `vd-cli run` subcommand.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct RunArgs {
+    /// Optional TOML configuration file path (`vd-cli.toml`).
+    #[arg(long)]
+    pub config: Option<PathBuf>,
+    /// Stable event identifier slug override.
+    #[arg(long = "event-id")]
+    pub event_id: Option<String>,
+    /// Human-readable event title override.
+    #[arg(long)]
+    pub title: Option<String>,
+    /// Track name override.
+    #[arg(long)]
+    pub track: Option<String>,
+    /// Explicit `WebSocket` URL (`ws://...` or `wss://...`); conflicts with `--port`.
+    #[arg(long, conflicts_with = "port")]
+    pub url: Option<String>,
+    /// Port used with the auto-detected outbound LAN IPv4 address when `--url` is omitted.
+    #[arg(long)]
+    pub port: Option<u16>,
+    /// Delay in milliseconds before reconnecting after a failed attempt or disconnect.
+    #[arg(long = "retry-ms")]
+    pub retry_ms: Option<u64>,
+    /// Destination `.jsonl` capture path (defaults to `captures/capture-YYYYMMDD-HHMMSS.jsonl`).
+    #[arg(long = "capture-out")]
+    pub capture_out: Option<PathBuf>,
+    /// Atomic checkpoint file path override.
+    #[arg(long)]
+    pub checkpoint: Option<PathBuf>,
+    /// Final `EventResult` JSON export path override.
+    #[arg(long)]
+    pub export: Option<PathBuf>,
+    /// Local `WebSocket` and HTTP snapshot server bind address override.
+    #[arg(long = "local-ws")]
+    pub local_ws: Option<String>,
+    /// Optional Firebase RTDB base URL override.
+    #[arg(long = "firebase-url")]
+    pub firebase_url: Option<String>,
+    /// Run without the interactive terminal UI.
+    #[arg(long)]
+    pub headless: bool,
+}
+
+/// Arguments for the `vd-cli replay` subcommand.
+#[derive(Debug, Clone, PartialEq, Args)]
+pub struct ReplayArgs {
+    /// Path to the `.jsonl` capture file to replay.
+    pub path: PathBuf,
+    /// Playback speed multiplier (`> 0.0`, default `1.0`); conflicts with `--instant`.
+    #[arg(long, conflicts_with = "instant")]
+    pub speed: Option<f64>,
+    /// Replay all records immediately with zero inter-record delay; conflicts with `--speed`.
+    #[arg(long)]
+    pub instant: bool,
+    /// Optional TOML configuration file path (`vd-cli.toml`).
+    #[arg(long)]
+    pub config: Option<PathBuf>,
+    /// Stable event identifier slug override.
+    #[arg(long = "event-id")]
+    pub event_id: Option<String>,
+    /// Human-readable event title override.
+    #[arg(long)]
+    pub title: Option<String>,
+    /// Track name override.
+    #[arg(long)]
+    pub track: Option<String>,
+    /// Atomic checkpoint file path override.
+    #[arg(long)]
+    pub checkpoint: Option<PathBuf>,
+    /// Final `EventResult` JSON export path override.
+    #[arg(long)]
+    pub export: Option<PathBuf>,
+    /// Local `WebSocket` and HTTP snapshot server bind address override.
+    #[arg(long = "local-ws")]
+    pub local_ws: Option<String>,
+    /// Run without the interactive terminal UI.
+    #[arg(long)]
+    pub headless: bool,
+}
+
+/// Arguments for the `vd-cli resume` subcommand.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct ResumeArgs {
+    /// Path to the `session_checkpoint.json` file to restore.
+    pub checkpoint: PathBuf,
+    /// Optional TOML configuration file path (`vd-cli.toml`).
+    #[arg(long)]
+    pub config: Option<PathBuf>,
+    /// Explicit `WebSocket` URL (`ws://...` or `wss://...`); conflicts with `--port`.
+    #[arg(long, conflicts_with = "port")]
+    pub url: Option<String>,
+    /// Port used with the auto-detected outbound LAN IPv4 address when `--url` is omitted.
+    #[arg(long)]
+    pub port: Option<u16>,
+    /// Delay in milliseconds before reconnecting after a failed attempt or disconnect.
+    #[arg(long = "retry-ms")]
+    pub retry_ms: Option<u64>,
+    /// Destination `.jsonl` capture path (defaults to `captures/capture-YYYYMMDD-HHMMSS.jsonl`).
+    #[arg(long = "capture-out")]
+    pub capture_out: Option<PathBuf>,
+    /// Final `EventResult` JSON export path override.
+    #[arg(long)]
+    pub export: Option<PathBuf>,
+    /// Local `WebSocket` and HTTP snapshot server bind address override.
+    #[arg(long = "local-ws")]
+    pub local_ws: Option<String>,
+    /// Optional Firebase RTDB base URL override.
+    #[arg(long = "firebase-url")]
+    pub firebase_url: Option<String>,
+    /// Run without the interactive terminal UI.
+    #[arg(long)]
+    pub headless: bool,
 }
 
 /// Arguments for the `vd-cli capture` subcommand.

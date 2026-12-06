@@ -11,7 +11,8 @@ Status legend: `[ ]` Pending / New · `[~]` In Progress · `[x]` Completed
 - [x] **Track: vd_core_engine_20261206** — Pure synchronous race engine & state reducer (`vd-core`): cumulative `racedata` diffing, Time Trials, Bump-Up Finals seeding + `proptest`, scoring, and real `.jsonl` replay (`./tracks/vd_core_engine_20261206/`)
 - [x] **Track: vd_sinks_transport_20261206** — Atomic checkpoints, `EventResult` export, local `axum` HTTP/WS server, and 4 Hz coalesced Firebase RTDB REST publisher (`./tracks/vd_sinks_transport_20261206/`)
 - [x] **Track: web_live_and_cup_20261206** — Vue 3 + Vite + TypeScript frontend (`web/`): build-time Cup Standings SSG, `/races/:raceSlug`, `RaceFeedAdapter`, and animated `/live` tracker (`./tracks/web_live_and_cup_20261206/`)
-- [ ] **Track: vd_cli_tui_integration_20261206** — Race Director `ratatui` TUI, `vd-cli.toml` config, `run` / `replay` / `resume` subcommands, and full CLI-to-LocalWS-to-Vue end-to-end integration (`./tracks/vd_cli_tui_integration_20261206/`)
+- [x] **Track: vd_cli_tui_integration_20261206** — Race Director `ratatui` TUI, `vd-cli.toml` config, `run` / `replay` / `resume` subcommands, and full CLI-to-LocalWS-to-Vue end-to-end integration (`./tracks/vd_cli_tui_integration_20261206/`)
+- [ ] **Track: tui_polish_fixes_20261206** — Fix arrow-key Quit trigger, contain TUI command error rendering, and fix 1-pilot `CloseTimeTrials` empty-roster check (`./tracks/tui_polish_fixes_20261206/`)
 
 ---
 

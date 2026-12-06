@@ -1,7 +1,7 @@
 # Track: Race Director TUI, Live/Replay/Resume Orchestration & End-to-End CLI (`vd-cli`)
 
 - **Track ID:** `vd_cli_tui_integration_20261206`
-- **Status:** New (Pending Human Approval)
+- **Status:** Completed
 
 ## Track Documents
 - [Specification (`spec.md`)](./spec.md) — `vd-cli run`, `vd-cli replay`, `vd-cli resume`, `vd-cli.toml` config, `ratatui` Race Director TUI, and end-to-end local verification

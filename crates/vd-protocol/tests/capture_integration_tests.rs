@@ -12,7 +12,8 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use vd_protocol::{
     CaptureConfig, CaptureEvent, CaptureNotification, CaptureReadItem, CaptureReader,
-    CaptureRecord, RateMonitorConfig, run_capture_session, truncate_preview,
+    CaptureRecord, RateMonitorConfig, run_capture_session, run_capture_session_with_tap,
+    truncate_preview,
 };
 use vd_types::time::{Clock, ElapsedMicros, FakeClock, UnixMicros};
 
@@ -363,4 +364,59 @@ async fn capture_session_records_initial_marker_reconnects_live_marker_and_shuts
         .map(|r| (r.seq, r.elapsed_us.as_micros(), r.event))
         .collect();
     assert_eq!(actual, expected_records(addr));
+}
+
+#[tokio::test]
+async fn capture_session_with_tap_forwards_records_matching_jsonl() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let output_path = temp.path().join("captures/tapped.jsonl");
+    let clock = Arc::new(FakeClock::new(UnixMicros::from_micros(1_000_000)));
+    let (marker_tx, marker_rx) = mpsc::channel(16);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let (notify_tx, mut notify_rx) = mpsc::unbounded_channel();
+    let (tap_tx, mut tap_rx) = mpsc::unbounded_channel();
+
+    let config = CaptureConfig {
+        target_url: url::Url::parse(&format!("ws://{addr}")).unwrap(),
+        output_path: output_path.clone(),
+        retry_interval: Duration::from_millis(20),
+        initial_note: Some("initial note".to_owned()),
+        cli_version: "0.1.0".to_owned(),
+        rate_config: RateMonitorConfig::default(),
+    };
+    let handle = tokio::spawn(run_capture_session_with_tap(
+        config,
+        SharedClock(Arc::clone(&clock)),
+        marker_rx,
+        shutdown_rx,
+        notify_tx,
+        Some(tap_tx),
+    ));
+
+    await_session_startup(&mut notify_rx).await.unwrap();
+    drive_first_connection(&listener, &clock, &mut notify_rx)
+        .await
+        .unwrap();
+    drive_second_connection_and_marker(&listener, &clock, &marker_tx, &mut notify_rx)
+        .await
+        .unwrap();
+
+    clock.advance(Duration::from_millis(100));
+    shutdown_tx.send(true).unwrap();
+
+    let summary = tokio::time::timeout(Duration::from_secs(5), handle)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(summary.total_frames, 4);
+
+    let mut tapped = Vec::new();
+    while let Ok(record) = tap_rx.try_recv() {
+        tapped.push(record);
+    }
+    let disk_records = read_all_records(&output_path).unwrap();
+    assert_eq!(tapped, disk_records);
 }
