@@ -61,6 +61,7 @@ tokio = { version = "1", features = [
 tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "handshake"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+ts-rs = { version = "10", features = ["serde-compat"] }
 url = "2"
 vd-types = { path = "crates/vd-types" }
 vd-protocol = { path = "crates/vd-protocol" }

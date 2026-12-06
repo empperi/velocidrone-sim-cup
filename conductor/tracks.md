@@ -7,6 +7,7 @@ Status legend: `[ ]` Pending / New · `[~]` In Progress · `[x]` Completed
 ## Active & Planned Tracks
 
 - [x] **Track: ws_protocol_capture_20261206** — Cargo workspace skeleton, Velocidrone WebSocket raw `.jsonl` capture CLI, live operator markers, and offline protocol inspector (`./tracks/ws_protocol_capture_20261206/`)
+- [x] **Track: vd_types_contract_20261206** — Canonical `vd-types` domain/export contract (`ts-rs`) and defensive Velocidrone wire parser in `vd-protocol` verified against real `.jsonl` fixtures (`./tracks/vd_types_contract_20261206/`)
 
 ---
 

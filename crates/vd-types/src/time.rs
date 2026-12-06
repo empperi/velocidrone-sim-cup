@@ -4,12 +4,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 /// Microseconds elapsed since the Unix epoch (`1970-01-01T00:00:00Z`).
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize, TS,
 )]
 #[serde(transparent)]
+#[ts(export, export_to = "../../../web/src/generated/", type = "number")]
 pub struct UnixMicros(u64);
 
 impl UnixMicros {
@@ -46,9 +48,10 @@ impl UnixMicros {
 
 /// Non-negative elapsed duration expressed in microseconds.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize, TS,
 )]
 #[serde(transparent)]
+#[ts(export, export_to = "../../../web/src/generated/", type = "number")]
 pub struct ElapsedMicros(u64);
 
 impl ElapsedMicros {

@@ -18,3 +18,4 @@ Welcome to the **Velocidrone Simulator Racing Cup Tracker** Conductor workspace.
 ## Tracks
 - [Master Tracks Registry](./tracks.md)
   - [Track 1: Velocidrone WebSocket Protocol Capture & Cargo Workspace Skeleton](./tracks/ws_protocol_capture_20261206/index.md)
+  - [Track 2: Canonical `vd-types` Contract & Velocidrone Wire Parser](./tracks/vd_types_contract_20261206/index.md)

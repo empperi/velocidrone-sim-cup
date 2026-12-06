@@ -5,6 +5,7 @@ pub mod envelope;
 pub mod error;
 pub mod inspect;
 pub mod net;
+pub mod parser;
 pub mod rate_monitor;
 pub mod replay;
 pub mod storage;
@@ -25,6 +26,7 @@ pub use inspect::{
 pub use net::{
     DEFAULT_WS_PATH, detect_outbound_lan_ipv4, resolve_target_url, resolve_target_url_with,
 };
+pub use parser::{parse_capture_event, parse_velocidrone_json};
 pub use rate_monitor::{RateMonitorConfig, RateWindow, evaluate_frame_rate};
 pub use replay::{ReplaySpeed, ReplayStream, compute_replay_delay};
 pub use storage::{CaptureReadItem, CaptureReader, CaptureWriter};
