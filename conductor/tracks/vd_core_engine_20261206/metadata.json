@@ -1,8 +1,8 @@
 {
   "track_id": "vd_core_engine_20261206",
   "type": "feature",
-  "status": "new",
+  "status": "completed",
   "description": "Implement the 100% pure synchronous race engine and state reducer in crates/vd-core covering cumulative racedata lap tracking, Time Trials ranking, Bump-Up Finals seeding, heat scoring, cut-heat resolution, roster mismatch protection, and EventResult export.",
   "created_at": "2026-12-06T16:40:00+02:00",
-  "updated_at": "2026-12-06T16:40:00+02:00"
+  "updated_at": "2026-12-06T16:59:00+02:00"
 }

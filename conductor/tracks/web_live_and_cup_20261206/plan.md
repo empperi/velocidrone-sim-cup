@@ -16,32 +16,32 @@
 
 ## Phase 1: Vite + Vue 3 + TypeScript + ESLint Workspace & `Clock`
 
-- [ ] **Task 1.1: Initialize `web/package.json`, `tsconfig.json`, `vite.config.ts`, and `web/eslint.config.ts`**
-  - [ ] Configure Vue 3, Vue Router, Vite, TypeScript (`strict: true`), Vitest + `@vue/test-utils` + `jsdom`, and `eslint` / `typescript-eslint` / `eslint-plugin-vue` matching `conductor/linter-configs.md`.
-- [ ] **Task 1.2: Implement `web/src/clock.ts` and sample `data/cups/2026-demo/`**
-  - [ ] Implement `Clock`, `SystemClock`, `FakeClock`, and pure `formatRaceTimeMs` / `formatElapsedMicros`.
-  - [ ] Add valid sample `data/cups/2026-demo/cup-config.json` and two race JSON exports matching `EventResult` schema.
+- [x] **Task 1.1: Initialize `web/package.json`, `tsconfig.json`, `vite.config.ts`, and `web/eslint.config.ts`**
+  - [x] Configure Vue 3, Vue Router, Vite, TypeScript (`strict: true`), Vitest + `@vue/test-utils` + `jsdom`, and `eslint` / `typescript-eslint` / `eslint-plugin-vue` matching `conductor/linter-configs.md`.
+- [x] **Task 1.2: Implement `web/src/clock.ts` and sample `data/cups/2026-demo/`**
+  - [x] Implement `Clock`, `SystemClock`, `FakeClock`, and pure `formatRaceTimeMs` / `formatElapsedMicros`.
+  - [x] Add valid sample `data/cups/2026-demo/cup-config.json` and two race JSON exports matching `EventResult` schema.
 
 ---
 
 ## Phase 2: Pure Cup Standings Aggregator, Vite Static Data Plugin & `RaceFeedAdapter`
 
-- [ ] **Task 2.1: Implement `web/src/cup-aggregator/` and `web/src/plugins/cupDataPlugin.ts`**
-  - [ ] Write `web/tests/cupAggregator.test.ts` first, then implement `computeCupStandings` (points, participation floor, TT bonus, drop-worst-N, deterministic tie-breakers).
-  - [ ] Implement Vite static build plugin loading `data/cups/*/cup-config.json` and `races/*.json` with zero runtime DB reads.
-- [ ] **Task 2.2: Implement `web/src/adapters/` (`RaceFeedAdapter`, `LocalWebSocketAdapter`, `FirebaseRtdbAdapter`, `FakeRaceFeedAdapter`)**
-  - [ ] Write `web/tests/adapters.test.ts` first, then implement message parsing and reconnect/offline handling.
+- [x] **Task 2.1: Implement `web/src/cup-aggregator/` and `web/src/plugins/cupDataPlugin.ts`**
+  - [x] Write `web/tests/cupAggregator.test.ts` first, then implement `computeCupStandings` (points, participation floor, TT bonus, drop-worst-N, deterministic tie-breakers).
+  - [x] Implement Vite static build plugin loading `data/cups/*/cup-config.json` and `races/*.json` with zero runtime DB reads.
+- [x] **Task 2.2: Implement `web/src/adapters/` (`RaceFeedAdapter`, `LocalWebSocketAdapter`, `FirebaseRtdbAdapter`, `FakeRaceFeedAdapter`)**
+  - [x] Write `web/tests/adapters.test.ts` first, then implement message parsing and reconnect/offline handling.
 
 ---
 
 ## Phase 3: Vue 3 Views, Animated Components & Final Verification
 
-- [ ] **Task 3.1: Implement Vue 3 components, router, and views (`/`, `/races/:raceSlug`, `/live`)**
-  - [ ] Build `ActiveHeatTable.vue`, `FinalsBracketGrid.vue`, `TimeTrialTable.vue`, `CupStandingsView.vue`, `RaceDetailView.vue`, and `LiveRaceView.vue` using `<script setup lang="ts">` and `<TransitionGroup>`.
-  - [ ] Write `@vue/test-utils` tests in `web/tests/views.test.ts`.
-- [ ] **Phase 3 Final Verification & Track Completion Checkpoint**
-  - [ ] Run `npm run lint`
-  - [ ] Run `npm run typecheck`
-  - [ ] Run `npm test -- --run`
-  - [ ] Run `npm run build`
-  - [ ] Update `conductor/tracks/web_live_and_cup_20261206/metadata.json` (`"status": "completed"`) and mark Track 5 `[x]` in `conductor/tracks.md`.
+- [x] **Task 3.1: Implement Vue 3 components, router, and views (`/`, `/races/:raceSlug`, `/live`)**
+  - [x] Build `ActiveHeatTable.vue`, `FinalsBracketGrid.vue`, `TimeTrialTable.vue`, `CupStandingsView.vue`, `RaceDetailView.vue`, and `LiveRaceView.vue` using `<script setup lang="ts">` and `<TransitionGroup>`.
+  - [x] Write `@vue/test-utils` tests in `web/tests/views.test.ts`.
+- [x] **Phase 3 Final Verification & Track Completion Checkpoint**
+  - [x] Run `npm run lint`
+  - [x] Run `npm run typecheck`
+  - [x] Run `npm test -- --run`
+  - [x] Run `npm run build`
+  - [x] Update `conductor/tracks/web_live_and_cup_20261206/metadata.json` (`"status": "completed"`) and mark Track 5 `[x]` in `conductor/tracks.md`.

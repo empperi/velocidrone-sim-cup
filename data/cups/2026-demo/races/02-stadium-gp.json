@@ -1,0 +1,213 @@
+{
+  "schemaVersion": 1,
+  "event": {
+    "eventId": "02-stadium-gp",
+    "title": "Round 2 — Stadium Floodlight GP",
+    "trackName": "Football Stadium Pro",
+    "finals": {
+      "targetGroupSize": 4,
+      "heatsPerFinal": 3,
+      "pointsTable": [10, 8, 6, 4],
+      "tieBreakByTimeTrialRank": true
+    }
+  },
+  "completedAt": 1765627200000000,
+  "timeTrials": [
+    {
+      "rank": 1,
+      "pilotName": "ApexDrone",
+      "uid": 1002,
+      "metric": { "kind": "threeConsecutive", "totalMs": 61240 },
+      "bestLapMs": 20110,
+      "runsCount": 3,
+      "achievedAt": 390000000
+    },
+    {
+      "rank": 2,
+      "pilotName": "VortexFPV",
+      "uid": 1001,
+      "metric": { "kind": "threeConsecutive", "totalMs": 61890 },
+      "bestLapMs": 20390,
+      "runsCount": 3,
+      "achievedAt": 430000000
+    },
+    {
+      "rank": 3,
+      "pilotName": "DriftKing",
+      "uid": 1004,
+      "metric": { "kind": "threeConsecutive", "totalMs": 62500 },
+      "bestLapMs": 20540,
+      "runsCount": 3,
+      "achievedAt": 510000000
+    },
+    {
+      "rank": 4,
+      "pilotName": "Kestrel",
+      "uid": 1003,
+      "metric": { "kind": "threeConsecutive", "totalMs": 63010 },
+      "bestLapMs": 20750,
+      "runsCount": 3,
+      "achievedAt": 590000000
+    },
+    {
+      "rank": 5,
+      "pilotName": "Solaris",
+      "uid": 1007,
+      "metric": { "kind": "threeConsecutive", "totalMs": 64420 },
+      "bestLapMs": 21200,
+      "runsCount": 2,
+      "achievedAt": 660000000
+    },
+    {
+      "rank": 6,
+      "pilotName": "NovaQuad",
+      "uid": 1005,
+      "metric": { "kind": "threeConsecutive", "totalMs": 65880 },
+      "bestLapMs": 21710,
+      "runsCount": 2,
+      "achievedAt": 720000000
+    }
+  ],
+  "finals": [
+    {
+      "finalIndex": 0,
+      "label": "A-Final",
+      "heatsTotal": 3,
+      "heatsCompleted": 3,
+      "advanceCount": 0,
+      "completed": true,
+      "standings": [
+        {
+          "pilotName": "ApexDrone",
+          "uid": 1002,
+          "timeTrialRank": 1,
+          "origin": "directSeed",
+          "heatResults": [
+            { "heatNumber": 1, "position": 1, "points": 10, "totalTimeMs": 61400, "lapsCompleted": 3, "gateReached": 22, "finished": true, "dns": false },
+            { "heatNumber": 2, "position": 1, "points": 10, "totalTimeMs": 61180, "lapsCompleted": 3, "gateReached": 22, "finished": true, "dns": false },
+            { "heatNumber": 3, "position": 2, "points": 8, "totalTimeMs": 61790, "lapsCompleted": 3, "gateReached": 22, "finished": true, "dns": false }
+          ],
+          "totalPoints": 28,
+          "rankInFinal": 1,
+          "advanced": false
+        },
+        {
+          "pilotName": "VortexFPV",
+          "uid": 1001,
+          "timeTrialRank": 2,
+          "origin": "directSeed",
+          "heatResults": [
+            { "heatNumber": 1, "position": 2, "points": 8, "totalTimeMs": 61990, "lapsCompleted": 3, "gateReached": 22, "finished": true, "dns": false },
+            { "heatNumber": 2, "position": 2, "points": 8, "totalTimeMs": 61810, "lapsCompleted": 3, "gateReached": 22, "finished": true, "dns": false },
+            { "heatNumber": 3, "position": 1, "points": 10, "totalTimeMs": 61450, "lapsCompleted": 3, "gateReached": 22, "finished": true, "dns": false }
+          ],
+          "totalPoints": 26,
+          "rankInFinal": 2,
+          "advanced": false
+        },
+        {
+          "pilotName": "DriftKing",
+          "uid": 1004,
+          "timeTrialRank": 3,
+          "origin": "bumpUp",
+          "heatResults": [
+            { "heatNumber": 1, "position": 3, "points": 6, "totalTimeMs": 62910, "lapsCompleted": 3, "gateReached": 22, "finished": true, "dns": false },
+            { "heatNumber": 2, "position": 3, "points": 6, "totalTimeMs": 62780, "lapsCompleted": 3, "gateReached": 22, "finished": true, "dns": false },
+            { "heatNumber": 3, "position": 3, "points": 6, "totalTimeMs": 62600, "lapsCompleted": 3, "gateReached": 22, "finished": true, "dns": false }
+          ],
+          "totalPoints": 18,
+          "rankInFinal": 3,
+          "advanced": false
+        },
+        {
+          "pilotName": "Kestrel",
+          "uid": 1003,
+          "timeTrialRank": 4,
+          "origin": "bumpUp",
+          "heatResults": [
+            { "heatNumber": 1, "position": 4, "points": 4, "totalTimeMs": 63510, "lapsCompleted": 3, "gateReached": 22, "finished": true, "dns": false },
+            { "heatNumber": 2, "position": 4, "points": 4, "totalTimeMs": 63400, "lapsCompleted": 3, "gateReached": 22, "finished": true, "dns": false },
+            { "heatNumber": 3, "position": 4, "points": 4, "totalTimeMs": 63720, "lapsCompleted": 3, "gateReached": 22, "finished": true, "dns": false }
+          ],
+          "totalPoints": 12,
+          "rankInFinal": 4,
+          "advanced": false
+        }
+      ]
+    },
+    {
+      "finalIndex": 1,
+      "label": "B-Final",
+      "heatsTotal": 3,
+      "heatsCompleted": 3,
+      "advanceCount": 2,
+      "completed": true,
+      "standings": [
+        {
+          "pilotName": "DriftKing",
+          "uid": 1004,
+          "timeTrialRank": 3,
+          "origin": "directSeed",
+          "heatResults": [
+            { "heatNumber": 1, "position": 1, "points": 10, "totalTimeMs": 62400, "lapsCompleted": 3, "gateReached": 22, "finished": true, "dns": false },
+            { "heatNumber": 2, "position": 1, "points": 10, "totalTimeMs": 62350, "lapsCompleted": 3, "gateReached": 22, "finished": true, "dns": false },
+            { "heatNumber": 3, "position": 2, "points": 8, "totalTimeMs": 62910, "lapsCompleted": 3, "gateReached": 22, "finished": true, "dns": false }
+          ],
+          "totalPoints": 28,
+          "rankInFinal": 1,
+          "advanced": true
+        },
+        {
+          "pilotName": "Kestrel",
+          "uid": 1003,
+          "timeTrialRank": 4,
+          "origin": "directSeed",
+          "heatResults": [
+            { "heatNumber": 1, "position": 2, "points": 8, "totalTimeMs": 63100, "lapsCompleted": 3, "gateReached": 22, "finished": true, "dns": false },
+            { "heatNumber": 2, "position": 2, "points": 8, "totalTimeMs": 63050, "lapsCompleted": 3, "gateReached": 22, "finished": true, "dns": false },
+            { "heatNumber": 3, "position": 1, "points": 10, "totalTimeMs": 62800, "lapsCompleted": 3, "gateReached": 22, "finished": true, "dns": false }
+          ],
+          "totalPoints": 26,
+          "rankInFinal": 2,
+          "advanced": true
+        },
+        {
+          "pilotName": "Solaris",
+          "uid": 1007,
+          "timeTrialRank": 5,
+          "origin": "directSeed",
+          "heatResults": [
+            { "heatNumber": 1, "position": 3, "points": 6, "totalTimeMs": 64700, "lapsCompleted": 3, "gateReached": 22, "finished": true, "dns": false },
+            { "heatNumber": 2, "position": 3, "points": 6, "totalTimeMs": 64620, "lapsCompleted": 3, "gateReached": 22, "finished": true, "dns": false },
+            { "heatNumber": 3, "position": 3, "points": 6, "totalTimeMs": 64510, "lapsCompleted": 3, "gateReached": 22, "finished": true, "dns": false }
+          ],
+          "totalPoints": 18,
+          "rankInFinal": 3,
+          "advanced": false
+        },
+        {
+          "pilotName": "NovaQuad",
+          "uid": 1005,
+          "timeTrialRank": 6,
+          "origin": "directSeed",
+          "heatResults": [
+            { "heatNumber": 1, "position": 4, "points": 4, "totalTimeMs": 66100, "lapsCompleted": 3, "gateReached": 22, "finished": true, "dns": false },
+            { "heatNumber": 2, "position": 4, "points": 4, "totalTimeMs": 65990, "lapsCompleted": 3, "gateReached": 22, "finished": true, "dns": false },
+            { "heatNumber": 3, "position": 4, "points": 4, "totalTimeMs": 66240, "lapsCompleted": 3, "gateReached": 22, "finished": true, "dns": false }
+          ],
+          "totalPoints": 12,
+          "rankInFinal": 4,
+          "advanced": false
+        }
+      ]
+    }
+  ],
+  "overallStandings": [
+    { "overallRank": 1, "pilotName": "ApexDrone", "uid": 1002, "timeTrialRank": 1, "finalReached": 0, "finalPoints": 28 },
+    { "overallRank": 2, "pilotName": "VortexFPV", "uid": 1001, "timeTrialRank": 2, "finalReached": 0, "finalPoints": 26 },
+    { "overallRank": 3, "pilotName": "DriftKing", "uid": 1004, "timeTrialRank": 3, "finalReached": 0, "finalPoints": 18 },
+    { "overallRank": 4, "pilotName": "Kestrel", "uid": 1003, "timeTrialRank": 4, "finalReached": 0, "finalPoints": 12 },
+    { "overallRank": 5, "pilotName": "Solaris", "uid": 1007, "timeTrialRank": 5, "finalReached": 1, "finalPoints": 18 },
+    { "overallRank": 6, "pilotName": "NovaQuad", "uid": 1005, "timeTrialRank": 6, "finalReached": 1, "finalPoints": 12 }
+  ]
+}

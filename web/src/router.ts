@@ -1,0 +1,31 @@
+import { createRouter, createWebHistory, type Router } from 'vue-router';
+import CupStandingsView from './views/CupStandingsView.vue';
+import LiveRaceView from './views/LiveRaceView.vue';
+import RaceDetailView from './views/RaceDetailView.vue';
+
+/**
+ * Creates the application {@link Router} instance for Cup Standings, Race Archive, and Live Race views.
+ */
+export function createAppRouter(): Router {
+  return createRouter({
+    history: createWebHistory(),
+    routes: [
+      {
+        path: '/',
+        name: 'cup-standings',
+        component: CupStandingsView,
+      },
+      {
+        path: '/races/:raceSlug',
+        name: 'race-detail',
+        component: RaceDetailView,
+        props: true,
+      },
+      {
+        path: '/live',
+        name: 'live-race',
+        component: LiveRaceView,
+      },
+    ],
+  });
+}

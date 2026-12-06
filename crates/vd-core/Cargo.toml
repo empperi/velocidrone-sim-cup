@@ -5,5 +5,15 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[dependencies]
+serde = { workspace = true }
+thiserror = { workspace = true }
+vd-types = { workspace = true }
+
+[dev-dependencies]
+proptest = "1"
+serde_json = { workspace = true }
+vd-protocol = { workspace = true }
+
 [lints]
 workspace = true
