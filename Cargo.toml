@@ -1,0 +1,67 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/vd-types",
+    "crates/vd-protocol",
+    "crates/vd-core",
+    "crates/vd-sinks",
+    "crates/vd-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+cognitive_complexity = "deny"
+too_many_lines = "deny"
+disallowed_methods = "deny"
+mod_module_files = "deny"
+needless_continue = "deny"
+# Pedantic relaxations to keep idiomatic FP Rust ergonomic without noisy false positives:
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+
+[workspace.dependencies]
+anyhow = "1"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+clap = { version = "4", features = ["derive"] }
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "io-util",
+    "io-std",
+    "fs",
+    "sync",
+    "time",
+    "signal",
+] }
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "handshake"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+url = "2"
+vd-types = { path = "crates/vd-types" }
+vd-protocol = { path = "crates/vd-protocol" }
+tempfile = "3"

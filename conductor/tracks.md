@@ -6,7 +6,7 @@ Status legend: `[ ]` Pending / New · `[~]` In Progress · `[x]` Completed
 
 ## Active & Planned Tracks
 
-- [ ] **Track: ws_protocol_capture_20261206** — Cargo workspace skeleton, Velocidrone WebSocket raw `.jsonl` capture CLI, live operator markers, and offline protocol inspector (`./tracks/ws_protocol_capture_20261206/`)
+- [x] **Track: ws_protocol_capture_20261206** — Cargo workspace skeleton, Velocidrone WebSocket raw `.jsonl` capture CLI, live operator markers, and offline protocol inspector (`./tracks/ws_protocol_capture_20261206/`)
 
 ---
 
