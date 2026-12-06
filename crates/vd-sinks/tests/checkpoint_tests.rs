@@ -155,3 +155,69 @@ fn write_event_result_writes_pretty_json_atomically() {
     let loaded: EventResult = load_json_checkpoint(&path).unwrap();
     assert_eq!(loaded, result);
 }
+
+#[test]
+fn write_json_atomic_concurrent_writes_leave_no_temp_files() {
+    let dir = tempdir().unwrap();
+    let handles: Vec<_> = (0..8_u32)
+        .map(|worker| {
+            let base = dir.path().to_path_buf();
+            std::thread::spawn(move || {
+                for step in 0..10_u32 {
+                    let target = base.join(format!("worker_{worker}.json"));
+                    let payload = SampleCheckpoint {
+                        round: step,
+                        label: format!("w{worker}-s{step}"),
+                        active: step % 2 == 0,
+                    };
+                    write_json_atomic(&target, &payload).unwrap();
+                }
+            })
+        })
+        .collect();
+
+    for handle in handles {
+        handle.join().unwrap();
+    }
+
+    for worker in 0..8_u32 {
+        let target = dir.path().join(format!("worker_{worker}.json"));
+        let loaded: SampleCheckpoint = load_json_checkpoint(&target).unwrap();
+        assert_eq!(loaded.round, 9);
+    }
+
+    let leftover_tmp: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "tmp"))
+        .collect();
+    assert!(
+        leftover_tmp.is_empty(),
+        "unexpected leftover temp files: {leftover_tmp:?}"
+    );
+}
+
+#[test]
+fn write_json_atomic_cleans_up_temp_file_when_rename_fails() {
+    let dir = tempdir().unwrap();
+    let target_dir = dir.path().join("occupied_as_dir.json");
+    std::fs::create_dir(&target_dir).unwrap();
+
+    let payload = SampleCheckpoint {
+        round: 1,
+        label: "fail".to_owned(),
+        active: false,
+    };
+    let err = write_json_atomic(&target_dir, &payload).unwrap_err();
+    assert!(matches!(err, SinkError::Io(_)));
+
+    let leftover_tmp: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "tmp"))
+        .collect();
+    assert!(
+        leftover_tmp.is_empty(),
+        "temp file was not cleaned up after rename failure: {leftover_tmp:?}"
+    );
+}

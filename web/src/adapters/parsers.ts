@@ -547,7 +547,7 @@ export function parseEventResult(value: unknown): EventResult | null {
   const finals = parseArray(value.finals, parseFinalBracketNode);
   const overallStandings = parseArray(value.overallStandings, parseOverallStanding);
   if (
-    !isFiniteNumber(value.schemaVersion) ||
+    value.schemaVersion !== 1 ||
     !isFiniteNumber(value.completedAt) ||
     event === null ||
     timeTrials === null ||

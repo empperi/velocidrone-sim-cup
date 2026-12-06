@@ -529,3 +529,230 @@ fn render_tui_finals_running_displays_roster_mismatch_alert() -> anyhow::Result<
     assert!(text.contains("SpectatorX"));
     Ok(())
 }
+
+#[test]
+fn arrow_keys_never_trigger_quit_across_phases_and_kinds() -> anyhow::Result<()> {
+    let lobby = EventState::new(sample_config(), UnixMicros::from_micros(1));
+    let tt = state_in_time_trials_with_pilots(4)?;
+    let (preview, _) = apply_command(
+        tt.clone(),
+        UnixMicros::from_micros(4_000_000),
+        DirectorCommand::CloseTimeTrials,
+    )?;
+    let (finals, _) = apply_command(
+        preview.clone(),
+        UnixMicros::from_micros(5_000_000),
+        DirectorCommand::ConfirmBracket,
+    )?;
+    let mut completed = finals.clone();
+    completed.phase = EventPhase::EventCompleted;
+
+    let arrows = [KeyCode::Up, KeyCode::Down, KeyCode::Left, KeyCode::Right];
+    let kinds = [
+        KeyEventKind::Press,
+        KeyEventKind::Release,
+        KeyEventKind::Repeat,
+    ];
+
+    for state in [&lobby, &tt, &preview, &finals, &completed] {
+        for code in arrows {
+            for kind in kinds {
+                let mut ev = key_press(code);
+                ev.kind = kind;
+                let (next_ui, action) = handle_key_event(TuiUiState::default(), state, ev);
+                assert_eq!(action, TuiAction::None);
+                assert_ne!(
+                    next_ui.modal,
+                    Some(ActiveModal::Confirm(PendingAction::Quit))
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn space_on_non_ready_heat_sets_status_banner() -> anyhow::Result<()> {
+    let tt_idle = state_in_time_trials_with_pilots(2)?;
+    assert_eq!(tt_idle.heat_tracker.lifecycle, HeatLifecycle::Idle);
+
+    let (next_ui, action) = handle_key_event(
+        TuiUiState::default(),
+        &tt_idle,
+        key_press(KeyCode::Char(' ')),
+    );
+    assert_eq!(action, TuiAction::None);
+    assert_eq!(
+        next_ui.status_banner.as_deref(),
+        Some("Cannot commit: heat is not ready (wait for finish or use [C]/[F])")
+    );
+
+    let (tt_running, _) = apply_protocol_event(
+        tt_idle,
+        UnixMicros::from_micros(4_000_000),
+        &VelocidroneEvent::RaceData {
+            pilots: BTreeMap::from([("Alpha".to_owned(), pilot(1, 1, 1, 2, 10_000, false))]),
+        },
+    );
+    assert_eq!(tt_running.heat_tracker.lifecycle, HeatLifecycle::Running);
+    let (running_ui, running_action) = handle_key_event(
+        TuiUiState::default(),
+        &tt_running,
+        key_press(KeyCode::Char(' ')),
+    );
+    assert_eq!(running_action, TuiAction::None);
+    assert_eq!(
+        running_ui.status_banner.as_deref(),
+        Some("Cannot commit: heat is not ready (wait for finish or use [C]/[F])")
+    );
+    Ok(())
+}
+
+#[test]
+fn force_commit_key_allows_non_host_running_finals_heat_with_pilots() -> anyhow::Result<()> {
+    let tt_state = state_in_time_trials_with_pilots(4)?;
+    let (preview, _) = apply_command(
+        tt_state,
+        UnixMicros::from_micros(4_000_000),
+        DirectorCommand::CloseTimeTrials,
+    )?;
+    let (mut finals_idle, _) = apply_command(
+        preview,
+        UnixMicros::from_micros(5_000_000),
+        DirectorCommand::ConfirmBracket,
+    )?;
+    finals_idle.heat_tracker.racestatus_seen = false;
+
+    let (finals_running, _) = apply_protocol_event(
+        finals_idle,
+        UnixMicros::from_micros(6_000_000),
+        &VelocidroneEvent::RaceData {
+            pilots: BTreeMap::from([("Alpha".to_owned(), pilot(1, 1, 2, 4, 18_500, false))]),
+        },
+    );
+    assert!(!finals_running.heat_tracker.racestatus_seen);
+    assert_eq!(
+        finals_running.heat_tracker.lifecycle,
+        HeatLifecycle::Running
+    );
+
+    let (_, force_action) = handle_key_event(
+        TuiUiState::default(),
+        &finals_running,
+        key_press(KeyCode::Char('f')),
+    );
+    assert_eq!(
+        force_action,
+        TuiAction::Dispatch(DirectorCommand::ForceCommitHeat)
+    );
+
+    let mut empty_running = finals_running;
+    empty_running.heat_tracker.pilots.clear();
+    let (_, empty_action) = handle_key_event(
+        TuiUiState::default(),
+        &empty_running,
+        key_press(KeyCode::Char('f')),
+    );
+    assert_eq!(empty_action, TuiAction::None);
+    Ok(())
+}
+
+#[test]
+fn render_tui_shows_non_host_indicator_only_when_racestatus_unseen() -> anyhow::Result<()> {
+    let t0 = UnixMicros::from_micros(1_000_000);
+    let initial = EventState::new(sample_config(), t0);
+    let (tt_state, _) = apply_command(initial, t0, DirectorCommand::StartTimeTrials)?;
+    let (non_host_state, _) = apply_protocol_event(
+        tt_state,
+        UnixMicros::from_micros(2_000_000),
+        &VelocidroneEvent::RaceData {
+            pilots: BTreeMap::from([("Alpha".to_owned(), pilot(1, 1, 1, 3, 12_000, false))]),
+        },
+    );
+    assert!(!non_host_state.heat_tracker.racestatus_seen);
+
+    let non_host_snapshot = SessionSnapshot {
+        state: non_host_state.clone(),
+        connection: ConnectionStatus::Replaying,
+        alerts: Vec::new(),
+        recent_logs: Vec::new(),
+        local_ws_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9000),
+        firebase_enabled: false,
+    };
+    let non_host_text = render_to_text(&non_host_snapshot, &TuiUiState::default())?;
+    assert!(non_host_text.contains("[NON-HOST]"));
+
+    let (host_state, _) = apply_protocol_event(
+        non_host_state,
+        UnixMicros::from_micros(3_000_000),
+        &VelocidroneEvent::RaceStatus(RaceAction::Start),
+    );
+    assert!(host_state.heat_tracker.racestatus_seen);
+    let host_snapshot = SessionSnapshot {
+        state: host_state,
+        ..non_host_snapshot
+    };
+    let host_text = render_to_text(&host_snapshot, &TuiUiState::default())?;
+    assert!(!host_text.contains("[NON-HOST]"));
+    Ok(())
+}
+
+fn assert_bounded_frame(buf: &Buffer, width: u16, height: u16) -> String {
+    assert_eq!(buf.area.width, width);
+    assert_eq!(buf.area.height, height);
+    let rendered = buffer_to_string(buf);
+    let lines: Vec<&str> = rendered.lines().collect();
+    assert_eq!(lines.len(), usize::from(height));
+    assert!(
+        lines
+            .iter()
+            .all(|line| line.chars().count() == usize::from(width))
+    );
+    rendered
+}
+
+#[test]
+fn render_tui_wraps_long_alerts_logs_and_banner_within_frame_bounds() -> anyhow::Result<()> {
+    let tt_state = state_in_time_trials_with_pilots(2)?;
+    let snapshot = SessionSnapshot {
+        state: tt_state,
+        connection: ConnectionStatus::Connected("127.0.0.1:60003".to_owned()),
+        alerts: vec![
+            DirectorAlert::UncommittedHeatPending { heat_number: 3 },
+            DirectorAlert::SinkError {
+                sink: "session_output".to_owned(),
+                message: "atomic rename failed for checkpoint_file_with_very_long_name_on_windows_antivirus_lock.json".to_owned(),
+            },
+        ],
+        recent_logs: vec![
+            "Command CommitHeat rejected: heat #3 cannot be committed while still in lobby transition state".to_owned(),
+        ],
+        local_ws_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9000),
+        firebase_enabled: false,
+    };
+    let ui = TuiUiState {
+        modal: None,
+        status_banner: Some(
+            "Cannot commit: heat is not ready (wait for finish or use [C]/[F])".to_owned(),
+        ),
+    };
+
+    let mut terminal = Terminal::new(TestBackend::new(90, 32))?;
+    terminal.draw(|frame| {
+        render_tui(
+            frame,
+            &TuiRenderModel {
+                snapshot: &snapshot,
+                ui: &ui,
+            },
+        );
+    })?;
+
+    let rendered = assert_bounded_frame(terminal.backend().buffer(), 90, 32);
+    assert!(rendered.contains("SINK ERROR"));
+    assert!(rendered.contains("session_output"));
+    assert!(rendered.contains("UNCOMMITTED"));
+    assert!(rendered.contains("Command CommitHeat"));
+    assert!(rendered.contains("Cannot commit: heat is not ready"));
+    Ok(())
+}

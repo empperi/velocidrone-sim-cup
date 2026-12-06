@@ -47,26 +47,141 @@ function parseSseEvent(event: Event): { readonly path: string; readonly data: un
   return { path: parsed.path, data: parsed.data };
 }
 
-function dispatchRootSnapshot(data: unknown, callbacks: RaceFeedCallbacks): void {
-  if (!isRecord(data)) {
-    return;
+const NUMERIC_KEY_RE = /^(?:0|[1-9]\d*)$/u;
+
+function orNull(value: unknown): unknown {
+  return value === undefined ? null : value;
+}
+
+function normalizeRtdbArray(value: unknown): unknown {
+  if (value === undefined || value === null) {
+    return [];
   }
-  const meta = parseLiveEventMeta(data.meta);
-  if (meta !== null) {
-    callbacks.onMeta(meta);
+  if (Array.isArray(value)) {
+    return value;
   }
-  const bracket = parseLiveBracketState(data.standings_and_bracket);
-  if (bracket !== null) {
-    callbacks.onBracket(bracket);
+  if (!isRecord(value)) {
+    return value;
   }
-  if (data.active_heat === null) {
+  const entries = Object.entries(value);
+  if (!entries.every(([key]) => NUMERIC_KEY_RE.test(key))) {
+    return value;
+  }
+  return entries
+    .toSorted(([keyA], [keyB]) => Number(keyA) - Number(keyB))
+    .map(([, item]) => item);
+}
+
+function normalizeArrayItems(
+  value: unknown,
+  normalizeItem: (item: unknown) => unknown,
+): unknown {
+  const normalized = normalizeRtdbArray(value);
+  return Array.isArray(normalized) ? normalized.map(normalizeItem) : normalized;
+}
+
+function normalizeTimeTrialEntry(value: unknown): unknown {
+  if (!isRecord(value)) {
+    return value;
+  }
+  return {
+    ...value,
+    uid: orNull(value.uid),
+    bestLapMs: orNull(value.bestLapMs),
+  };
+}
+
+function normalizePilotHeatResult(value: unknown): unknown {
+  if (!isRecord(value)) {
+    return value;
+  }
+  return {
+    ...value,
+    position: orNull(value.position),
+    totalTimeMs: orNull(value.totalTimeMs),
+  };
+}
+
+function normalizeFinalPilotStanding(value: unknown): unknown {
+  if (!isRecord(value)) {
+    return value;
+  }
+  return {
+    ...value,
+    uid: orNull(value.uid),
+    heatResults: normalizeArrayItems(value.heatResults, normalizePilotHeatResult),
+  };
+}
+
+function normalizeFinalBracketNode(value: unknown): unknown {
+  if (!isRecord(value)) {
+    return value;
+  }
+  return {
+    ...value,
+    standings: normalizeArrayItems(value.standings, normalizeFinalPilotStanding),
+  };
+}
+
+function normalizeLiveBracketState(value: unknown): unknown {
+  if (!isRecord(value)) {
+    return value;
+  }
+  return {
+    ...value,
+    timeTrials: normalizeArrayItems(value.timeTrials, normalizeTimeTrialEntry),
+    finals: normalizeArrayItems(value.finals, normalizeFinalBracketNode),
+  };
+}
+
+function normalizeActivePilotProgress(value: unknown): unknown {
+  if (!isRecord(value)) {
+    return value;
+  }
+  return {
+    ...value,
+    uid: orNull(value.uid),
+  };
+}
+
+function normalizeLiveActiveHeat(value: unknown): unknown {
+  if (!isRecord(value)) {
+    return value;
+  }
+  return {
+    ...value,
+    finalIndex: orNull(value.finalIndex),
+    countdown: orNull(value.countdown),
+    pilots: normalizeArrayItems(value.pilots, normalizeActivePilotProgress),
+  };
+}
+
+function dispatchRootActiveHeat(
+  data: Record<string, unknown>,
+  callbacks: RaceFeedCallbacks,
+  isPut: boolean,
+): void {
+  if (data.active_heat === null || (isPut && data.active_heat === undefined)) {
     callbacks.onActiveHeat(null);
     return;
   }
-  const heat = parseLiveActiveHeat(data.active_heat);
+  const heat = parseLiveActiveHeat(normalizeLiveActiveHeat(data.active_heat));
   if (heat !== null) {
     callbacks.onActiveHeat(heat);
   }
+}
+
+function dispatchRootSnapshot(
+  data: unknown,
+  callbacks: RaceFeedCallbacks,
+  isPut: boolean,
+): void {
+  if (!isRecord(data)) {
+    return;
+  }
+  emitMetaIfValid(data.meta, callbacks);
+  emitBracketIfValid(data.standings_and_bracket, callbacks);
+  dispatchRootActiveHeat(data, callbacks, isPut);
 }
 
 function emitMetaIfValid(data: unknown, callbacks: RaceFeedCallbacks): void {
@@ -77,7 +192,7 @@ function emitMetaIfValid(data: unknown, callbacks: RaceFeedCallbacks): void {
 }
 
 function emitBracketIfValid(data: unknown, callbacks: RaceFeedCallbacks): void {
-  const bracket = parseLiveBracketState(data);
+  const bracket = parseLiveBracketState(normalizeLiveBracketState(data));
   if (bracket !== null) {
     callbacks.onBracket(bracket);
   }
@@ -87,9 +202,10 @@ function dispatchRtdbEvent(
   path: string,
   data: unknown,
   callbacks: RaceFeedCallbacks,
+  isPut: boolean,
 ): void {
   if (path === '/') {
-    dispatchRootSnapshot(data, callbacks);
+    dispatchRootSnapshot(data, callbacks, isPut);
     return;
   }
   if (path === '/meta') {
@@ -115,7 +231,7 @@ function dispatchActiveHeatPath(
     callbacks.onActiveHeat(null);
     return;
   }
-  const heat = parseLiveActiveHeat(data);
+  const heat = parseLiveActiveHeat(normalizeLiveActiveHeat(data));
   if (heat !== null) {
     callbacks.onActiveHeat(heat);
   }
@@ -141,10 +257,10 @@ export class FirebaseRtdbAdapter implements RaceFeedAdapter {
    */
   public subscribe(callbacks: RaceFeedCallbacks): () => void {
     const source = this.createEventSource(this.streamUrl);
-    const onStreamEvent = (event: Event): void => {
+    const handleStreamEvent = (isPut: boolean) => (event: Event): void => {
       const parsed = parseSseEvent(event);
       if (parsed !== null) {
-        dispatchRtdbEvent(parsed.path, parsed.data, callbacks);
+        dispatchRtdbEvent(parsed.path, parsed.data, callbacks, isPut);
       }
     };
 
@@ -154,8 +270,8 @@ export class FirebaseRtdbAdapter implements RaceFeedAdapter {
     source.addEventListener('error', () => {
       callbacks.onConnectionChange(false);
     });
-    source.addEventListener('put', onStreamEvent);
-    source.addEventListener('patch', onStreamEvent);
+    source.addEventListener('put', handleStreamEvent(true));
+    source.addEventListener('patch', handleStreamEvent(false));
 
     return (): void => {
       source.close();

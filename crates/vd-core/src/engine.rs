@@ -278,8 +278,13 @@ fn apply_finish_gate(state: &mut EventState, start_finish_gate: bool) {
     }
 }
 
+fn is_protected_finals_heat(state: &EventState) -> bool {
+    state.phase == EventPhase::FinalsRunning
+        && state.heat_tracker.lifecycle == HeatLifecycle::ReadyToCommit
+}
+
 fn apply_countdown(state: &mut EventState, count_value: u32, output: &mut EngineOutput) {
-    if !is_heat_phase(state.phase) {
+    if !is_heat_phase(state.phase) || is_protected_finals_heat(state) {
         return;
     }
     state.heat_tracker.on_countdown(count_value);
@@ -292,17 +297,33 @@ fn apply_race_status(state: &mut EventState, action: &RaceAction, output: &mut E
     if !is_heat_phase(state.phase) {
         return;
     }
+    state.heat_tracker.racestatus_seen = true;
     match action {
-        RaceAction::Start => {
-            state.heat_tracker.on_race_start();
-            output
-                .diffs
-                .push(StateDiff::ActiveHeatUpdated(state.to_live_active_heat()));
-        }
+        RaceAction::Start => handle_race_start(state, output),
         RaceAction::Abort => state.heat_tracker.on_race_abort(),
         RaceAction::RaceFinished => handle_race_finished(state, output),
         RaceAction::Unknown(_) => {}
     }
+}
+
+fn handle_race_start(state: &mut EventState, output: &mut EngineOutput) {
+    if state.phase == EventPhase::FinalsRunning
+        && state.heat_tracker.lifecycle == HeatLifecycle::ReadyToCommit
+    {
+        output.alerts.push(DirectorAlert::UncommittedHeatPending {
+            heat_number: state.current_heat_number(),
+        });
+        return;
+    }
+    if state.phase == EventPhase::TimeTrials
+        && state.heat_tracker.lifecycle == HeatLifecycle::ReadyToCommit
+    {
+        fold_current_time_trial_heat(state, output);
+    }
+    state.heat_tracker.on_race_start();
+    output
+        .diffs
+        .push(StateDiff::ActiveHeatUpdated(state.to_live_active_heat()));
 }
 
 fn handle_race_finished(state: &mut EventState, output: &mut EngineOutput) {
@@ -344,11 +365,11 @@ fn apply_race_data(
     pilots: &BTreeMap<String, PilotTelemetry>,
     output: &mut EngineOutput,
 ) {
-    if !is_heat_phase(state.phase) {
+    if !is_heat_phase(state.phase) || is_protected_finals_heat(state) {
         return;
     }
-    if state.heat_tracker.detects_heat_reset(pilots) {
-        handle_implicit_heat_reset(state, output);
+    if state.heat_tracker.detects_heat_reset(pilots) && !handle_implicit_heat_reset(state, output) {
+        return;
     }
 
     let prev_unexpected = current_unexpected_pilots(state);
@@ -361,14 +382,31 @@ fn apply_race_data(
     maybe_alert_new_unexpected_pilot(state, &prev_unexpected, output);
 }
 
-fn handle_implicit_heat_reset(state: &mut EventState, output: &mut EngineOutput) {
+fn handle_implicit_heat_reset(state: &mut EventState, output: &mut EngineOutput) -> bool {
+    if state.phase == EventPhase::FinalsRunning
+        && state.heat_tracker.lifecycle != HeatLifecycle::Aborted
+        && !state.heat_tracker.pilots.is_empty()
+    {
+        state.heat_tracker.lifecycle = HeatLifecycle::ReadyToCommit;
+        output
+            .diffs
+            .push(StateDiff::ActiveHeatUpdated(state.to_live_active_heat()));
+        output.alerts.push(DirectorAlert::UncommittedHeatPending {
+            heat_number: state.current_heat_number(),
+        });
+        return false;
+    }
     // Non-host streams omit `racestatus`, so a clock/lap regression folds the previous Time Trial heat.
     if state.phase == EventPhase::TimeTrials
-        && state.heat_tracker.lifecycle == HeatLifecycle::Running
+        && matches!(
+            state.heat_tracker.lifecycle,
+            HeatLifecycle::Running | HeatLifecycle::ReadyToCommit
+        )
     {
         fold_current_time_trial_heat(state, output);
     }
     state.heat_tracker.reset_for_new_heat();
+    true
 }
 
 fn current_unexpected_pilots(state: &EventState) -> Vec<String> {

@@ -297,10 +297,34 @@ impl SessionRunner {
             !matches!(
                 alert,
                 DirectorAlert::HeatReadyToCommit { .. }
+                    | DirectorAlert::UncommittedHeatPending { .. }
                     | DirectorAlert::HeatAborted
                     | DirectorAlert::RosterMismatch { .. }
             )
         });
+    }
+
+    async fn dispatch_output_resilient(&mut self, output: EngineOutput) {
+        if let Err(err) = self.outputs.dispatch_output(&self.state, output).await {
+            tracing::warn!(error = %err, "sink output failed");
+            self.push_log(format!("Sink output failed: {err}"));
+            self.push_single_alert(DirectorAlert::SinkError {
+                sink: "session_output".to_owned(),
+                message: err.to_string(),
+            });
+        }
+    }
+
+    fn write_final_checkpoint(&mut self) {
+        if let Err(err) = self.outputs.write_checkpoint(&self.state) {
+            tracing::warn!(error = %err, "final checkpoint write failed");
+            self.push_log(format!("Sink output failed: {err}"));
+            self.push_single_alert(DirectorAlert::SinkError {
+                sink: "session_output".to_owned(),
+                message: err.to_string(),
+            });
+            self.publish_snapshot();
+        }
     }
 
     fn set_connected(&mut self, remote_addr: &str) {
@@ -328,16 +352,12 @@ impl SessionRunner {
         });
     }
 
-    async fn handle_capture_record(
-        &mut self,
-        record: CaptureRecord,
-        is_live: bool,
-    ) -> anyhow::Result<()> {
+    async fn handle_capture_record(&mut self, record: CaptureRecord, is_live: bool) {
         if let Some(event) = parse_capture_event(&record.event) {
-            return self.handle_protocol_event(record.ts_unix_us, &event).await;
+            self.handle_protocol_event(record.ts_unix_us, &event).await;
+            return;
         }
         self.handle_non_frame_event(&record.event, is_live);
-        Ok(())
     }
 
     fn handle_non_frame_event(&mut self, event: &CaptureEvent, is_live: bool) {
@@ -364,22 +384,17 @@ impl SessionRunner {
         }
     }
 
-    async fn handle_protocol_event(
-        &mut self,
-        ts: UnixMicros,
-        event: &VelocidroneEvent,
-    ) -> anyhow::Result<()> {
+    async fn handle_protocol_event(&mut self, ts: UnixMicros, event: &VelocidroneEvent) {
         let (next_state, output) = apply_protocol_event(self.state.clone(), ts, event);
         self.state = next_state;
         let should_auto_commit = self.should_auto_commit_tt(&output.alerts);
         self.push_alerts(&output.alerts);
-        self.outputs.dispatch_output(&self.state, output).await?;
+        self.dispatch_output_resilient(output).await;
         self.publish_snapshot();
 
         if should_auto_commit {
-            self.handle_command(ts, DirectorCommand::CommitHeat).await?;
+            self.handle_command(ts, DirectorCommand::CommitHeat).await;
         }
-        Ok(())
     }
 
     fn should_auto_commit_tt(&self, alerts: &[DirectorAlert]) -> bool {
@@ -390,7 +405,7 @@ impl SessionRunner {
                 .any(|a| matches!(a, DirectorAlert::HeatReadyToCommit { .. }))
     }
 
-    async fn handle_command(&mut self, ts: UnixMicros, cmd: DirectorCommand) -> anyhow::Result<()> {
+    async fn handle_command(&mut self, ts: UnixMicros, cmd: DirectorCommand) {
         let label = format!("{cmd:?}");
         match apply_command(self.state.clone(), ts, cmd) {
             Ok((next_state, output)) => {
@@ -398,7 +413,7 @@ impl SessionRunner {
                 self.clear_heat_alerts();
                 self.push_alerts(&output.alerts);
                 self.push_log(format!("Applied command: {label}"));
-                self.outputs.dispatch_output(&self.state, output).await?;
+                self.dispatch_output_resilient(output).await;
             }
             Err(err) => {
                 self.push_log(format!("Command {label} rejected: {err}"));
@@ -406,7 +421,6 @@ impl SessionRunner {
             }
         }
         self.publish_snapshot();
-        Ok(())
     }
 
     fn handle_capture_notification(&mut self, notif: CaptureNotification) {
@@ -444,8 +458,8 @@ pub async fn run_replay_session<C: Clock>(
     channels: SessionChannels,
 ) -> anyhow::Result<EventState> {
     let (records, truncated_line) = load_replay_records(&options.capture_path)?;
-    let state = initialize_event_state(initial_state, options.event_config, clock.now())?;
-    let export_path = resolve_export_path(options.export_path, &state);
+    let initial_ts = replay_initial_timestamp(&records, &clock);
+    let state = initialize_event_state(initial_state, options.event_config.clone(), initial_ts)?;
     let (ws_shutdown_tx, ws_shutdown_rx) = watch::channel(false);
     let (hub, bound_addr, ws_handle) = start_local_ws_server(
         options.local_ws_addr,
@@ -454,9 +468,50 @@ pub async fn run_replay_session<C: Clock>(
     )
     .await?;
 
+    let mut runner = build_replay_runner(
+        state,
+        hub,
+        bound_addr,
+        &options,
+        channels.snapshot_tx,
+        truncated_line,
+    )
+    .await;
+    drive_replay_loop(
+        &mut runner,
+        ReplayStream::new(records, options.speed),
+        initial_ts,
+        wait_on_eof,
+        channels.cmd_rx,
+        channels.shutdown_rx,
+    )
+    .await;
+
+    let _ = ws_shutdown_tx.send(true);
+    let _ = ws_handle.await;
+
+    runner.write_final_checkpoint();
+    Ok(runner.state)
+}
+
+fn replay_initial_timestamp(records: &[CaptureRecord], clock: &impl Clock) -> UnixMicros {
+    records
+        .first()
+        .map_or_else(|| clock.now(), |record| record.ts_unix_us)
+}
+
+async fn build_replay_runner(
+    state: EventState,
+    hub: LocalLiveHub,
+    bound_addr: SocketAddr,
+    options: &ResolvedReplayOptions,
+    snapshot_tx: watch::Sender<SessionSnapshot>,
+    truncated_line: Option<usize>,
+) -> SessionRunner {
+    let export_path = resolve_export_path(options.export_path.clone(), &state);
     let outputs = SessionOutputs {
         hub,
-        checkpoint_path: options.checkpoint_path,
+        checkpoint_path: options.checkpoint_path.clone(),
         export_path,
         firebase_tx: None,
     };
@@ -464,8 +519,8 @@ pub async fn run_replay_session<C: Clock>(
 
     let mut runner = SessionRunner::new(
         state,
-        outputs.clone(),
-        channels.snapshot_tx,
+        outputs,
+        snapshot_tx,
         ConnectionStatus::Replaying,
         bound_addr,
         false,
@@ -478,23 +533,7 @@ pub async fn run_replay_session<C: Clock>(
         truncated_line,
     );
     runner.publish_snapshot();
-
-    let loop_result = drive_replay_loop(
-        &mut runner,
-        &clock,
-        ReplayStream::new(records, options.speed),
-        wait_on_eof,
-        channels.cmd_rx,
-        channels.shutdown_rx,
-    )
-    .await;
-
-    let _ = ws_shutdown_tx.send(true);
-    let _ = ws_handle.await;
-
-    loop_result?;
-    outputs.write_checkpoint(&runner.state)?;
-    Ok(runner.state)
+    runner
 }
 
 /// Orchestrates a live Velocidrone tournament session (`WebSocket` capture + `vd-core` + sinks).
@@ -612,8 +651,7 @@ async fn run_live_runner<C: Clock + Clone + 'static>(
         clock.clone(),
         ctx.aux_shutdown_rx,
     );
-    let loop_result =
-        drive_live_loop(&mut runner, clock, tap_rx, notify_rx, cmd_rx, shutdown_rx).await;
+    drive_live_loop(&mut runner, clock, tap_rx, notify_rx, cmd_rx, shutdown_rx).await;
     let capture_res = finish_live_tasks(
         ctx.aux_shutdown_tx,
         capture_handle,
@@ -621,9 +659,8 @@ async fn run_live_runner<C: Clock + Clone + 'static>(
         ctx.fb_handle,
     )
     .await;
-    loop_result?;
     let _summary = capture_res?;
-    runner.outputs.write_checkpoint(&runner.state)?;
+    runner.write_final_checkpoint();
     Ok(runner.state)
 }
 
@@ -797,51 +834,51 @@ async fn finish_live_tasks(
     capture_res.map_err(anyhow::Error::from)
 }
 
-async fn drive_replay_loop<C: Clock>(
+async fn drive_replay_loop(
     runner: &mut SessionRunner,
-    clock: &C,
     mut stream: ReplayStream,
+    initial_ts: UnixMicros,
     wait_on_eof: bool,
     cmd_rx: mpsc::Receiver<DirectorCommand>,
     mut shutdown_rx: watch::Receiver<bool>,
-) -> anyhow::Result<()> {
+) {
     let mut cmd_opt = Some(cmd_rx);
     let mut replay_done = false;
+    let mut last_record_ts = initial_ts;
     let mut step = initial_loop_step(&mut shutdown_rx);
 
     while matches!(step, LoopStep::Continue) {
         step = step_replay(
             runner,
-            clock,
             &mut stream,
+            &mut last_record_ts,
             &mut replay_done,
             wait_on_eof,
             &mut cmd_opt,
             &mut shutdown_rx,
         )
-        .await?;
+        .await;
     }
-    Ok(())
 }
 
-async fn step_replay<C: Clock>(
+async fn step_replay(
     runner: &mut SessionRunner,
-    clock: &C,
     stream: &mut ReplayStream,
+    last_record_ts: &mut UnixMicros,
     replay_done: &mut bool,
     wait_on_eof: bool,
     cmd_opt: &mut Option<mpsc::Receiver<DirectorCommand>>,
     shutdown_rx: &mut watch::Receiver<bool>,
-) -> anyhow::Result<LoopStep> {
+) -> LoopStep {
     tokio::select! {
         maybe_record = next_replay_record(stream, *replay_done) => {
-            handle_replay_record(runner, maybe_record, replay_done, wait_on_eof).await
+            handle_replay_record(runner, maybe_record, last_record_ts, replay_done, wait_on_eof).await
         }
         cmd = recv_cmd_opt(cmd_opt) => {
-            runner.handle_command(clock.now(), cmd).await?;
-            Ok(LoopStep::Continue)
+            runner.handle_command(*last_record_ts, cmd).await;
+            LoopStep::Continue
         }
-        () = wait_for_shutdown(shutdown_rx) => Ok(LoopStep::Stop),
+        () = wait_for_shutdown(shutdown_rx) => LoopStep::Stop,
     }
 }
 
@@ -855,21 +892,23 @@ async fn next_replay_record(stream: &mut ReplayStream, replay_done: bool) -> Opt
 async fn handle_replay_record(
     runner: &mut SessionRunner,
     maybe_record: Option<CaptureRecord>,
+    last_record_ts: &mut UnixMicros,
     replay_done: &mut bool,
     wait_on_eof: bool,
-) -> anyhow::Result<LoopStep> {
+) -> LoopStep {
     let Some(record) = maybe_record else {
         *replay_done = true;
         runner.push_log("Replay reached EOF.".to_owned());
         runner.publish_snapshot();
-        return Ok(if wait_on_eof {
+        return if wait_on_eof {
             LoopStep::Continue
         } else {
             LoopStep::Stop
-        });
+        };
     };
-    runner.handle_capture_record(record, false).await?;
-    Ok(LoopStep::Continue)
+    *last_record_ts = record.ts_unix_us;
+    runner.handle_capture_record(record, false).await;
+    LoopStep::Continue
 }
 
 async fn drive_live_loop<C: Clock>(
@@ -879,7 +918,7 @@ async fn drive_live_loop<C: Clock>(
     notify_rx: mpsc::UnboundedReceiver<CaptureNotification>,
     cmd_rx: mpsc::Receiver<DirectorCommand>,
     mut shutdown_rx: watch::Receiver<bool>,
-) -> anyhow::Result<()> {
+) {
     let mut notify_opt = Some(notify_rx);
     let mut cmd_opt = Some(cmd_rx);
     let mut step = initial_loop_step(&mut shutdown_rx);
@@ -893,9 +932,8 @@ async fn drive_live_loop<C: Clock>(
             &mut cmd_opt,
             &mut shutdown_rx,
         )
-        .await?;
+        .await;
     }
-    Ok(())
 }
 
 async fn step_live<C: Clock>(
@@ -905,30 +943,30 @@ async fn step_live<C: Clock>(
     notify_opt: &mut Option<mpsc::UnboundedReceiver<CaptureNotification>>,
     cmd_opt: &mut Option<mpsc::Receiver<DirectorCommand>>,
     shutdown_rx: &mut watch::Receiver<bool>,
-) -> anyhow::Result<LoopStep> {
+) -> LoopStep {
     tokio::select! {
         maybe_record = tap_rx.recv() => handle_live_record(runner, maybe_record).await,
         notif = recv_unbounded_opt(notify_opt) => {
             runner.handle_capture_notification(notif);
-            Ok(LoopStep::Continue)
+            LoopStep::Continue
         }
         cmd = recv_cmd_opt(cmd_opt) => {
-            runner.handle_command(clock.now(), cmd).await?;
-            Ok(LoopStep::Continue)
+            runner.handle_command(clock.now(), cmd).await;
+            LoopStep::Continue
         }
-        () = wait_for_shutdown(shutdown_rx) => Ok(LoopStep::Stop),
+        () = wait_for_shutdown(shutdown_rx) => LoopStep::Stop,
     }
 }
 
 async fn handle_live_record(
     runner: &mut SessionRunner,
     maybe_record: Option<CaptureRecord>,
-) -> anyhow::Result<LoopStep> {
+) -> LoopStep {
     let Some(record) = maybe_record else {
-        return Ok(LoopStep::Stop);
+        return LoopStep::Stop;
     };
-    runner.handle_capture_record(record, true).await?;
-    Ok(LoopStep::Continue)
+    runner.handle_capture_record(record, true).await;
+    LoopStep::Continue
 }
 
 fn initial_loop_step(shutdown_rx: &mut watch::Receiver<bool>) -> LoopStep {
@@ -978,12 +1016,18 @@ fn format_alert(alert: &DirectorAlert) -> String {
         DirectorAlert::HeatReadyToCommit { heat_number } => {
             format!("Heat #{heat_number} ready to commit")
         }
+        DirectorAlert::UncommittedHeatPending { heat_number } => {
+            format!("Heat #{heat_number} uncommitted pending")
+        }
         DirectorAlert::HeatAborted => "Heat aborted".to_owned(),
         DirectorAlert::VelocidroneDisconnected { reason } => {
             format!("Velocidrone disconnected: {reason}")
         }
         DirectorAlert::HighFrameRateSuspectedImu { measured_hz } => {
             format!("High frame rate ({measured_hz:.1} Hz): disable Websocket IMU")
+        }
+        DirectorAlert::SinkError { sink, message } => {
+            format!("Sink error ({sink}): {message}")
         }
     }
 }

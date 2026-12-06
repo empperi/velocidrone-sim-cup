@@ -312,12 +312,22 @@ fn handle_space_key(ui: TuiUiState, state: &EventState) -> (TuiUiState, TuiActio
     if ready {
         return (ui, TuiAction::Dispatch(DirectorCommand::CommitHeat));
     }
-    (ui, TuiAction::None)
+    (
+        TuiUiState {
+            modal: ui.modal,
+            status_banner: Some(
+                "Cannot commit: heat is not ready (wait for finish or use [C]/[F])".to_owned(),
+            ),
+        },
+        TuiAction::None,
+    )
 }
 
 fn handle_force_commit_key(ui: TuiUiState, state: &EventState) -> (TuiUiState, TuiAction) {
+    let heat_has_active_pilots = state.heat_tracker.lifecycle == HeatLifecycle::Running
+        && !state.heat_tracker.pilots.is_empty();
     let can_force = state.phase == EventPhase::FinalsRunning
-        && state.heat_tracker.lifecycle == HeatLifecycle::ReadyToCommit;
+        && (state.heat_tracker.lifecycle == HeatLifecycle::ReadyToCommit || heat_has_active_pilots);
     if can_force {
         return (ui, TuiAction::Dispatch(DirectorCommand::ForceCommitHeat));
     }

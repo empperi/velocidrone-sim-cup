@@ -257,6 +257,11 @@ pub enum DirectorAlert {
         /// `1`-based heat number ready to commit.
         heat_number: u32,
     },
+    /// Completed or pending heat remains uncommitted and blocks starting or overwriting.
+    UncommittedHeatPending {
+        /// `1`-based heat number awaiting commit or discard.
+        heat_number: u32,
+    },
     /// Active heat was aborted before completion.
     HeatAborted,
     /// Connection to Velocidrone WebSocket dropped.
@@ -268,6 +273,13 @@ pub enum DirectorAlert {
     HighFrameRateSuspectedImu {
         /// Measured incoming message frequency in Hertz.
         measured_hz: f64,
+    },
+    /// Downstream output sink failed while the live session remains active.
+    SinkError {
+        /// Name of the failing sink (for example `"checkpoint"` or `"firebase"`).
+        sink: String,
+        /// Human-readable error message.
+        message: String,
     },
 }
 

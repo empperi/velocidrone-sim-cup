@@ -32,6 +32,7 @@ function makeCupConfig(overrides: Partial<CupConfig> = {}): CupConfig {
 function makeRace(
   raceSlug: string,
   overallStandings: readonly OverallStanding[],
+  completedAt = 1_700_000_000_000_000,
 ): RaceArchiveEntry {
   const result: EventResult = {
     schemaVersion: 1,
@@ -46,7 +47,7 @@ function makeRace(
         tieBreakByTimeTrialRank: true,
       },
     },
-    completedAt: 1_700_000_000_000_000,
+    completedAt,
     timeTrials: [],
     finals: [],
     overallStandings: [...overallStandings],
@@ -153,5 +154,60 @@ describe('computeCupStandings', () => {
     expect(summary.standings[0]?.countedPoints).toBe(30);
     expect(summary.standings[1]?.countedPoints).toBe(30);
     expect(summary.standings[2]?.countedPoints).toBe(30);
+  });
+
+  it('sorts non-zero-padded race slugs chronologically by completedAt for display and tie-breaks', () => {
+    const config = makeCupConfig({
+      pointsByOverallRank: [20, 10],
+      dropWorstNRaces: 0,
+      timeTrialFirstBonus: 0,
+    });
+    const race2 = makeRace(
+      'race-2',
+      [
+        { overallRank: 1, pilotName: 'Alpha', uid: 1, timeTrialRank: 1, finalReached: 0, finalPoints: 20 },
+        { overallRank: 2, pilotName: 'Beta', uid: 2, timeTrialRank: 2, finalReached: 0, finalPoints: 10 },
+      ],
+      1_700_000_000_000_000,
+    );
+    const race10 = makeRace(
+      'race-10',
+      [
+        { overallRank: 1, pilotName: 'Beta', uid: 2, timeTrialRank: 1, finalReached: 0, finalPoints: 20 },
+        { overallRank: 2, pilotName: 'Alpha', uid: 1, timeTrialRank: 2, finalReached: 0, finalPoints: 10 },
+      ],
+      1_700_001_000_000_000,
+    );
+
+    const summary = computeCupStandings(config, [race10, race2]);
+    expect(summary.races.map((r) => r.raceSlug)).toEqual(['race-2', 'race-10']);
+    expect(summary.standings.map((p) => p.pilotName)).toEqual(['Beta', 'Alpha']);
+    expect(summary.standings[0]?.mostRecentRank).toBe(1);
+    expect(summary.standings[0]?.raceResults.map((r) => r.raceSlug)).toEqual(['race-2', 'race-10']);
+  });
+
+  it('merges pilot entries across races when uid is known in one race and null in another', () => {
+    const config = makeCupConfig({
+      pointsByOverallRank: [25, 20],
+      dropWorstNRaces: 0,
+      timeTrialFirstBonus: 0,
+    });
+    const r1 = makeRace(
+      'round-1',
+      [{ overallRank: 1, pilotName: 'VortexFPV', uid: null, timeTrialRank: 1, finalReached: 0, finalPoints: 10 }],
+      1_700_000_000_000_000,
+    );
+    const r2 = makeRace(
+      'round-2',
+      [{ overallRank: 2, pilotName: ' vortexfpv ', uid: 1001, timeTrialRank: 2, finalReached: 0, finalPoints: 8 }],
+      1_700_001_000_000_000,
+    );
+
+    const summary = computeCupStandings(config, [r1, r2]);
+    expect(summary.standings).toHaveLength(1);
+    expect(summary.standings[0]?.pilotKey).toBe('uid:1001');
+    expect(summary.standings[0]?.uid).toBe(1001);
+    expect(summary.standings[0]?.racesEntered).toBe(2);
+    expect(summary.standings[0]?.countedPoints).toBe(45);
   });
 });

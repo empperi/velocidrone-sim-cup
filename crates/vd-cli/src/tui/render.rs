@@ -28,10 +28,15 @@ pub struct TuiRenderModel<'a> {
 
 /// Renders the entire Race Director TUI into `frame`.
 pub fn render_tui(frame: &mut Frame<'_>, model: &TuiRenderModel<'_>) {
+    let footer_height = if model.ui.status_banner.is_some() {
+        4
+    } else {
+        3
+    };
     let [top, body, footer] = Layout::vertical([
         Constraint::Length(3),
         Constraint::Min(8),
-        Constraint::Length(3),
+        Constraint::Length(footer_height),
     ])
     .areas(frame.area());
 
@@ -70,7 +75,9 @@ fn render_status_bar(frame: &mut Frame<'_>, area: Rect, snapshot: &SessionSnapsh
         " {} ({}) ",
         snapshot.state.config.title, snapshot.state.config.event_id
     );
-    let widget = Paragraph::new(line).block(Block::default().borders(Borders::ALL).title(title));
+    let widget = Paragraph::new(line)
+        .block(Block::default().borders(Borders::ALL).title(title))
+        .wrap(Wrap { trim: true });
     frame.render_widget(widget, area);
 }
 
@@ -152,7 +159,14 @@ fn active_heat_title(state: &EventState) -> String {
         },
     );
     let lifecycle = format_lifecycle(state.heat_tracker.lifecycle);
-    format!(" Active Heat - {scope} [{lifecycle}] ")
+    let non_host = if !state.heat_tracker.racestatus_seen
+        && (!state.heat_tracker.pilots.is_empty() || !state.time_trials.is_empty())
+    {
+        " [NON-HOST]"
+    } else {
+        ""
+    };
+    format!(" Active Heat - {scope} [{lifecycle}]{non_host} ")
 }
 
 fn format_lifecycle(lifecycle: HeatLifecycle) -> String {
@@ -341,7 +355,7 @@ fn render_alerts_panel(frame: &mut Frame<'_>, area: Rect, alerts: &[DirectorAler
                 .border_style(Style::default().fg(border_color))
                 .title(" Director Alerts "),
         )
-        .wrap(Wrap { trim: false });
+        .wrap(Wrap { trim: true });
     frame.render_widget(widget, area);
 }
 
@@ -349,7 +363,9 @@ fn highest_alert_color(alerts: &[DirectorAlert]) -> Color {
     if alerts.iter().any(|a| {
         matches!(
             a,
-            DirectorAlert::RosterMismatch { .. } | DirectorAlert::VelocidroneDisconnected { .. }
+            DirectorAlert::RosterMismatch { .. }
+                | DirectorAlert::VelocidroneDisconnected { .. }
+                | DirectorAlert::SinkError { .. }
         )
     }) {
         return Color::Red;
@@ -357,7 +373,9 @@ fn highest_alert_color(alerts: &[DirectorAlert]) -> Color {
     if alerts.iter().any(|a| {
         matches!(
             a,
-            DirectorAlert::HighFrameRateSuspectedImu { .. } | DirectorAlert::HeatAborted
+            DirectorAlert::HighFrameRateSuspectedImu { .. }
+                | DirectorAlert::HeatAborted
+                | DirectorAlert::UncommittedHeatPending { .. }
         )
     }) {
         return Color::Yellow;
@@ -388,6 +406,10 @@ fn render_alert_line(alert: &DirectorAlert) -> Line<'static> {
             format!("Heat #{heat_number} READY TO COMMIT ([Space])"),
             Color::Green,
         ),
+        DirectorAlert::UncommittedHeatPending { heat_number } => (
+            format!("Heat #{heat_number} UNCOMMITTED PENDING ([Space]/[F] commit or [D] discard)"),
+            Color::Yellow,
+        ),
         DirectorAlert::HeatAborted => ("Heat aborted".to_owned(), Color::Yellow),
         DirectorAlert::VelocidroneDisconnected { reason } => {
             (format!("Disconnected: {reason}"), Color::Red)
@@ -396,6 +418,9 @@ fn render_alert_line(alert: &DirectorAlert) -> Line<'static> {
             format!("WARNING: High FPS ({measured_hz:.1} Hz) - disable Websocket IMU"),
             Color::Yellow,
         ),
+        DirectorAlert::SinkError { sink, message } => {
+            (format!("SINK ERROR ({sink}): {message}"), Color::Red)
+        }
     };
     Line::from(Span::styled(
         text,
@@ -416,18 +441,27 @@ fn render_logs_panel(frame: &mut Frame<'_>, area: Rect, recent_logs: &[String]) 
                 .borders(Borders::ALL)
                 .title(" Session Logs "),
         )
-        .wrap(Wrap { trim: false });
+        .wrap(Wrap { trim: true });
     frame.render_widget(widget, area);
 }
 
 fn render_footer(frame: &mut Frame<'_>, area: Rect, model: &TuiRenderModel<'_>) {
     let hints = hotkey_hints(model.snapshot.state.phase);
-    let text = match &model.ui.status_banner {
-        Some(banner) => format!(" {banner}  |  {hints}"),
-        None => format!(" {hints}"),
+    let lines = match &model.ui.status_banner {
+        Some(banner) => vec![
+            Line::from(Span::styled(
+                format!(" {banner}"),
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from(format!(" {hints}")),
+        ],
+        None => vec![Line::from(format!(" {hints}"))],
     };
-    let widget =
-        Paragraph::new(text).block(Block::default().borders(Borders::ALL).title(" Controls "));
+    let widget = Paragraph::new(lines)
+        .block(Block::default().borders(Borders::ALL).title(" Controls "))
+        .wrap(Wrap { trim: true });
     frame.render_widget(widget, area);
 }
 

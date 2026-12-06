@@ -121,8 +121,20 @@ async fn process_next_event(
     let Event::Key(key) = event::read()? else {
         return Ok(false);
     };
+    tracing::debug!(
+        code = ?key.code,
+        modifiers = ?key.modifiers,
+        kind = ?key.kind,
+        "raw crossterm key event"
+    );
     let current_ui = std::mem::take(ui);
-    let (next_ui, action) = handle_key_event(current_ui, state, key);
+    let (mut next_ui, action) = handle_key_event(current_ui, state, key);
+    if std::env::var_os("VD_DEBUG_KEYS").is_some() {
+        next_ui.status_banner = Some(format!(
+            "Key: {:?} {:?} {:?}",
+            key.code, key.modifiers, key.kind
+        ));
+    }
     *ui = next_ui;
     apply_tui_action(action, ui, cmd_tx, shutdown_tx).await
 }

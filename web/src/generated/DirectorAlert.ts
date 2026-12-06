@@ -15,6 +15,10 @@ unexpectedActive: Array<string>, } | { "kind": "heatReadyToCommit",
 /**
  * `1`-based heat number ready to commit.
  */
+heatNumber: number, } | { "kind": "uncommittedHeatPending", 
+/**
+ * `1`-based heat number awaiting commit or discard.
+ */
 heatNumber: number, } | { "kind": "heatAborted" } | { "kind": "velocidroneDisconnected", 
 /**
  * Human-readable disconnect reason.
@@ -23,4 +27,12 @@ reason: string, } | { "kind": "highFrameRateSuspectedImu",
 /**
  * Measured incoming message frequency in Hertz.
  */
-measuredHz: number, };
+measuredHz: number, } | { "kind": "sinkError", 
+/**
+ * Name of the failing sink (for example `"checkpoint"` or `"firebase"`).
+ */
+sink: string, 
+/**
+ * Human-readable error message.
+ */
+message: string, };

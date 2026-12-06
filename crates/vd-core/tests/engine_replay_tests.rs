@@ -5,7 +5,8 @@ use std::error::Error;
 use std::path::Path;
 
 use vd_core::{
-    CoreError, DirectorCommand, EventState, StateDiff, apply_command, apply_protocol_event,
+    CoreError, DirectorCommand, EventState, HeatLifecycle, StateDiff, apply_command,
+    apply_protocol_event,
 };
 use vd_protocol::{CaptureReadItem, CaptureReader, parse_capture_event};
 use vd_types::{
@@ -388,5 +389,151 @@ fn reopen_rename_remove_and_discard_commands_update_state() -> Result<(), Box<dy
         DirectorCommand::DiscardHeat,
     )?;
     assert!(state.heat_tracker.pilots.is_empty());
+    Ok(())
+}
+
+#[test]
+fn single_pilot_commit_close_and_bracket_preview_produces_size_one_a_final()
+-> Result<(), Box<dyn Error>> {
+    let t0 = UnixMicros::from_micros(1_000);
+    let state = EventState::new(sample_config(), t0);
+    let (state, _) = apply_command(state, t0, DirectorCommand::StartTimeTrials)?;
+
+    let snap = BTreeMap::from([("Solo".to_owned(), tel(1, 3, 57, 95_000, true, 101))]);
+    let (state, _) = finish_heat_with_snapshot(state, 5_000, snap);
+    assert_eq!(state.heat_tracker.lifecycle, HeatLifecycle::ReadyToCommit);
+
+    let (state, _) = apply_command(
+        state,
+        UnixMicros::from_micros(7_000),
+        DirectorCommand::CommitHeat,
+    )?;
+    let (state, _) = apply_command(
+        state,
+        UnixMicros::from_micros(8_000),
+        DirectorCommand::CloseTimeTrials,
+    )?;
+    assert_eq!(state.phase, EventPhase::BracketPreview);
+    assert_eq!(state.finals.len(), 1);
+    assert_eq!(state.finals[0].label, "A-Final");
+    assert_eq!(state.finals[0].standings.len(), 1);
+    assert_eq!(state.finals[0].standings[0].pilot_name, "Solo");
+    Ok(())
+}
+
+#[test]
+fn replays_host_capture_without_manual_commit_folds_tt_heat_on_next_start()
+-> Result<(), Box<dyn Error>> {
+    let initial = EventState::new(
+        sample_config(),
+        UnixMicros::from_micros(1_796_566_331_000_000),
+    );
+    let (state, _) = apply_command(
+        initial,
+        UnixMicros::from_micros(1_796_566_331_000_001),
+        DirectorCommand::StartTimeTrials,
+    )?;
+    assert!(!state.heat_tracker.racestatus_seen);
+
+    let (state, _) = replay_jsonl(MULTIPLAYER_HOST_FIXTURE, state, false)?;
+    assert!(state.heat_tracker.racestatus_seen);
+    assert_eq!(state.time_trials.len(), 1);
+    assert_eq!(state.time_trials[0].pilot_name, "Empperi");
+    assert_eq!(state.time_trials[0].runs_count, 2);
+    assert_eq!(
+        state.time_trials[0].metric,
+        TimeTrialMetric::ThreeConsecutive {
+            total_ms: RaceTimeMs::from_millis(128_717),
+        }
+    );
+    assert_eq!(state.heat_tracker.lifecycle, HeatLifecycle::Aborted);
+    Ok(())
+}
+
+#[test]
+fn finals_ready_to_commit_preserves_heat_and_alerts_on_next_start() -> Result<(), Box<dyn Error>> {
+    let state = setup_finals_six_pilots()?;
+    let b_snap = BTreeMap::from([
+        ("P3".to_owned(), tel(1, 3, 57, 60_000, true, 3)),
+        ("P4".to_owned(), tel(2, 3, 57, 61_000, true, 4)),
+        ("P5".to_owned(), tel(3, 3, 57, 62_000, true, 5)),
+        ("P6".to_owned(), tel(4, 3, 57, 63_000, true, 6)),
+    ]);
+    let (state, _) = finish_heat_with_snapshot(state, 60_000, b_snap);
+    assert_eq!(state.heat_tracker.lifecycle, HeatLifecycle::ReadyToCommit);
+    assert!(state.heat_tracker.racestatus_seen);
+
+    // Next Start + Countdown + RaceData must NOT wipe the uncommitted Finals heat.
+    let (state, start_out) = apply_protocol_event(
+        state,
+        UnixMicros::from_micros(65_000),
+        &VelocidroneEvent::RaceStatus(RaceAction::Start),
+    );
+    assert!(
+        start_out
+            .alerts
+            .iter()
+            .any(|a| matches!(a, DirectorAlert::UncommittedHeatPending { heat_number: 1 }))
+    );
+    assert_eq!(state.heat_tracker.lifecycle, HeatLifecycle::ReadyToCommit);
+
+    let (state, _) = apply_protocol_event(
+        state,
+        UnixMicros::from_micros(66_000),
+        &VelocidroneEvent::Countdown { count_value: 3 },
+    );
+    let next_snap = BTreeMap::from([("P3".to_owned(), tel(1, 0, 1, 500, false, 3))]);
+    let (state, data_out) = apply_protocol_event(
+        state,
+        UnixMicros::from_micros(67_000),
+        &VelocidroneEvent::RaceData { pilots: next_snap },
+    );
+    assert!(data_out.diffs.is_empty());
+    assert_eq!(state.heat_tracker.lifecycle, HeatLifecycle::ReadyToCommit);
+    assert_eq!(
+        state.heat_tracker.pilots["P3"].last_time_ms,
+        RaceTimeMs::from_millis(60_000)
+    );
+    Ok(())
+}
+
+#[test]
+fn non_host_finals_implicit_reset_protects_heat_and_alerts() -> Result<(), Box<dyn Error>> {
+    let mut state = setup_finals_six_pilots()?;
+    // Simulate a non-host Finals session where `racestatus` has not been seen.
+    state.heat_tracker.racestatus_seen = false;
+
+    let b_snap = BTreeMap::from([
+        ("P3".to_owned(), tel(1, 3, 57, 60_000, true, 3)),
+        ("P4".to_owned(), tel(2, 3, 57, 61_000, true, 4)),
+        ("P5".to_owned(), tel(3, 3, 57, 62_000, true, 5)),
+        ("P6".to_owned(), tel(4, 3, 57, 63_000, true, 6)),
+    ]);
+    let (state, _) = apply_protocol_event(
+        state,
+        UnixMicros::from_micros(60_000),
+        &VelocidroneEvent::RaceData { pilots: b_snap },
+    );
+    assert_eq!(state.heat_tracker.lifecycle, HeatLifecycle::Running);
+
+    let regressed_snap = BTreeMap::from([("P3".to_owned(), tel(1, 0, 1, 1_200, false, 3))]);
+    let (state, out) = apply_protocol_event(
+        state,
+        UnixMicros::from_micros(65_000),
+        &VelocidroneEvent::RaceData {
+            pilots: regressed_snap,
+        },
+    );
+    assert_eq!(state.heat_tracker.lifecycle, HeatLifecycle::ReadyToCommit);
+    assert!(
+        out.alerts
+            .iter()
+            .any(|a| matches!(a, DirectorAlert::UncommittedHeatPending { heat_number: 1 }))
+    );
+    assert_eq!(
+        state.heat_tracker.pilots["P3"].last_time_ms,
+        RaceTimeMs::from_millis(60_000)
+    );
+    assert!(!state.heat_tracker.racestatus_seen);
     Ok(())
 }

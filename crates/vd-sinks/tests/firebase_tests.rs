@@ -14,7 +14,7 @@ use tokio::sync::{Mutex, mpsc, watch};
 use vd_sinks::{
     DEFAULT_MIN_ACTIVE_HEAT_INTERVAL, FirebaseRtdbConfig, FirebaseRtdbPublisher,
     FirebaseSinkUpdate, PendingPatches, RtdbSubtree, SinkError, plan_rtdb_flush,
-    run_firebase_publisher,
+    retry_backoff_delay, run_firebase_publisher,
 };
 use vd_types::{
     ActivePilotProgress, Clock, EventPhase, FakeClock, LiveActiveHeat, LiveBracketState,
@@ -23,6 +23,7 @@ use vd_types::{
 
 #[derive(Debug, Clone, PartialEq)]
 struct RecordedPatch {
+    method: String,
     path: String,
     auth: Option<String>,
     body: Value,
@@ -31,7 +32,7 @@ struct RecordedPatch {
 #[derive(Clone, Default)]
 struct MockRtdbState {
     patches: Arc<Mutex<Vec<RecordedPatch>>>,
-    fail_status: Option<(StatusCode, String)>,
+    fail_status: Arc<Mutex<Option<(StatusCode, String)>>>,
 }
 
 async fn handle_mock_patch(
@@ -40,13 +41,31 @@ async fn handle_mock_patch(
     Query(query): Query<HashMap<String, String>>,
     axum::Json(body): axum::Json<Value>,
 ) -> (StatusCode, String) {
-    if let Some((status, msg)) = &state.fail_status {
-        return (*status, msg.clone());
+    if let Some((status, msg)) = state.fail_status.lock().await.clone() {
+        return (status, msg);
     }
     state.patches.lock().await.push(RecordedPatch {
+        method: "PATCH".to_owned(),
         path: format!("/live/{file}"),
         auth: query.get("auth").cloned(),
         body,
+    });
+    (StatusCode::OK, "null".to_owned())
+}
+
+async fn handle_mock_delete(
+    State(state): State<MockRtdbState>,
+    Path(file): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> (StatusCode, String) {
+    if let Some((status, msg)) = state.fail_status.lock().await.clone() {
+        return (status, msg);
+    }
+    state.patches.lock().await.push(RecordedPatch {
+        method: "DELETE".to_owned(),
+        path: format!("/live/{file}"),
+        auth: query.get("auth").cloned(),
+        body: Value::Null,
     });
     (StatusCode::OK, "null".to_owned())
 }
@@ -64,10 +83,13 @@ async fn spawn_mock_rtdb(
 > {
     let state = MockRtdbState {
         patches: Arc::new(Mutex::new(Vec::new())),
-        fail_status,
+        fail_status: Arc::new(Mutex::new(fail_status)),
     };
     let app = Router::new()
-        .route("/live/{file}", patch(handle_mock_patch))
+        .route(
+            "/live/{file}",
+            patch(handle_mock_patch).delete(handle_mock_delete),
+        )
         .with_state(state.clone());
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
     let listener = tokio::net::TcpListener::bind(addr)
@@ -289,26 +311,42 @@ async fn publisher_sends_patch_requests_with_exact_paths_auth_and_payloads() {
 
     let recorded = mock_state.patches.lock().await.clone();
     assert_eq!(recorded.len(), 3);
+    assert_eq!(recorded[0].method, "PATCH");
     assert_eq!(recorded[0].path, "/live/meta.json");
     assert_eq!(recorded[0].auth.as_deref(), Some("secret-token-123"));
     assert_eq!(recorded[0].body["title"], "Finals");
+    assert_eq!(recorded[1].method, "PATCH");
     assert_eq!(recorded[1].path, "/live/standings_and_bracket.json");
-    assert_eq!(recorded[1].auth.as_deref(), Some("secret-token-123"));
+    assert_eq!(recorded[2].method, "PATCH");
     assert_eq!(recorded[2].path, "/live/active_heat.json");
-    assert_eq!(recorded[2].auth.as_deref(), Some("secret-token-123"));
     assert_eq!(recorded[2].body["heatNumber"], 1);
 
-    let no_auth_cfg = FirebaseRtdbConfig::new(format!("http://{bound}"), None).unwrap();
-    let no_auth_pub = FirebaseRtdbPublisher::new(no_auth_cfg).unwrap();
-    no_auth_pub
-        .patch_subtree(RtdbSubtree::ActiveHeat, &Value::Null)
+    shutdown_tx.send(true).unwrap();
+    handle.await.unwrap();
+}
+
+#[tokio::test]
+async fn publisher_sends_delete_request_when_clearing_active_heat() {
+    let (bound, mock_state, shutdown_tx, handle) = spawn_mock_rtdb(None).await.unwrap();
+    let now = UnixMicros::from_micros(20_000_000);
+    let config = FirebaseRtdbConfig::new(format!("http://{bound}"), None).unwrap();
+    let publisher = FirebaseRtdbPublisher::new(config).unwrap();
+
+    let clear_pending = PendingPatches {
+        active_heat: Some(None),
+        ..Default::default()
+    };
+    publisher
+        .flush_pending(clear_pending, None, now)
         .await
         .unwrap();
-    let recorded_after = mock_state.patches.lock().await.clone();
-    assert_eq!(recorded_after.len(), 4);
-    assert_eq!(recorded_after[3].path, "/live/active_heat.json");
-    assert_eq!(recorded_after[3].auth, None);
-    assert_eq!(recorded_after[3].body, Value::Null);
+
+    let recorded = mock_state.patches.lock().await.clone();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].method, "DELETE");
+    assert_eq!(recorded[0].path, "/live/active_heat.json");
+    assert_eq!(recorded[0].auth, None);
+    assert_eq!(recorded[0].body, Value::Null);
 
     shutdown_tx.send(true).unwrap();
     handle.await.unwrap();
@@ -388,6 +426,103 @@ async fn background_publisher_coalesces_updates_and_flushes_on_shutdown() {
         recorded
             .iter()
             .any(|p| p.path == "/live/active_heat.json" && p.body["heatNumber"] == 2)
+    );
+
+    server_shutdown.send(true).unwrap();
+    server_handle.await.unwrap();
+}
+
+#[test]
+fn retry_backoff_delay_caps_at_five_seconds() {
+    assert_eq!(retry_backoff_delay(0), Duration::from_secs(1));
+    assert_eq!(retry_backoff_delay(1), Duration::from_secs(2));
+    assert_eq!(retry_backoff_delay(2), Duration::from_secs(5));
+    assert_eq!(retry_backoff_delay(10), Duration::from_secs(5));
+}
+
+struct TestPublisherHandle {
+    tx: mpsc::Sender<FirebaseSinkUpdate>,
+    shutdown_tx: watch::Sender<bool>,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+fn spawn_test_publisher(
+    bound: SocketAddr,
+    clock: &Arc<FakeClock>,
+    min_interval: Duration,
+) -> Result<TestPublisherHandle, SinkError> {
+    let mut config = FirebaseRtdbConfig::new(format!("http://{bound}"), None)?;
+    config.min_active_heat_interval = min_interval;
+    let publisher = FirebaseRtdbPublisher::new(config)?;
+    let (tx, rx) = mpsc::channel(16);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let handle = tokio::spawn(run_firebase_publisher(
+        publisher,
+        Arc::clone(clock) as Arc<dyn Clock>,
+        rx,
+        shutdown_rx,
+    ));
+    Ok(TestPublisherHandle {
+        tx,
+        shutdown_tx,
+        handle,
+    })
+}
+
+#[tokio::test]
+async fn background_publisher_retries_failed_meta_and_bracket_until_server_recovers() {
+    let fail = Some((StatusCode::SERVICE_UNAVAILABLE, "offline".to_owned()));
+    let (bound, mock_state, server_shutdown, server_handle) = spawn_mock_rtdb(fail).await.unwrap();
+    let clock = Arc::new(FakeClock::new(UnixMicros::from_micros(40_000_000)));
+    let pub_client = spawn_test_publisher(bound, &clock, Duration::from_millis(20)).unwrap();
+
+    let t0 = clock.now();
+    pub_client
+        .tx
+        .send(FirebaseSinkUpdate::Meta(sample_meta("Initial Fail", t0)))
+        .await
+        .unwrap();
+    pub_client
+        .tx
+        .send(FirebaseSinkUpdate::Bracket(sample_bracket(t0)))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(mock_state.patches.lock().await.is_empty());
+
+    *mock_state.fail_status.lock().await = None;
+    pub_client
+        .tx
+        .send(FirebaseSinkUpdate::Meta(sample_meta(
+            "Superseding Meta",
+            t0,
+        )))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert!(mock_state.patches.lock().await.is_empty());
+
+    clock.advance(Duration::from_secs(1));
+    tokio::time::sleep(Duration::from_millis(60)).await;
+
+    pub_client.shutdown_tx.send(true).unwrap();
+    pub_client.handle.await.unwrap();
+
+    let recorded = mock_state.patches.lock().await.clone();
+    assert!(
+        recorded
+            .iter()
+            .any(|p| p.path == "/live/meta.json" && p.body["title"] == "Superseding Meta")
+    );
+    assert!(
+        !recorded
+            .iter()
+            .any(|p| p.path == "/live/meta.json" && p.body["title"] == "Initial Fail")
+    );
+    assert!(
+        recorded
+            .iter()
+            .any(|p| p.path == "/live/standings_and_bracket.json")
     );
 
     server_shutdown.send(true).unwrap();

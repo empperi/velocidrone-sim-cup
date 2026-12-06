@@ -153,6 +153,9 @@ pub struct HeatTracker {
     pub race_laps: u32,
     /// Whether `RaceAction::Abort` was observed before `RaceAction::RaceFinished`.
     pub abort_seen: bool,
+    /// Whether any `racestatus` frame has been observed in the current session.
+    #[serde(default)]
+    pub racestatus_seen: bool,
     /// Per-pilot heat progress keyed deterministically by pilot name.
     pub pilots: BTreeMap<String, PilotHeatState>,
 }
@@ -171,6 +174,7 @@ impl HeatTracker {
             start_finish_gate: true,
             race_laps: DEFAULT_RACE_LAPS,
             abort_seen: false,
+            racestatus_seen: false,
             pilots: BTreeMap::new(),
         }
     }

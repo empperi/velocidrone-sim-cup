@@ -253,6 +253,62 @@ fn returns_unknown_for_malformed_or_unrecognized_payloads() {
 }
 
 #[test]
+fn parses_racedata_retaining_valid_pilots_when_another_pilot_is_malformed() {
+    let raw = r#"{
+        "racedata": {
+            "Empperi": {
+                "colour": "FFA300",
+                "finished": "True",
+                "gate": "57",
+                "lap": "3",
+                "position": "1",
+                "time": "166.040",
+                "uid": 232247
+            },
+            "BrokenPilot": {
+                "colour": "FF0000",
+                "finished": "False",
+                "gate": 1,
+                "lap": 0,
+                "position": 2,
+                "time": "bad_time",
+                "uid": 407219
+            }
+        }
+    }"#;
+
+    let mut expected = BTreeMap::new();
+    expected.insert(
+        "Empperi".into(),
+        make_pilot(1, 3, 57, 166_040, true, "FFA300", 232_247),
+    );
+    assert_eq!(
+        parse_velocidrone_json(raw),
+        VelocidroneEvent::RaceData { pilots: expected }
+    );
+
+    let all_malformed = r#"{
+        "racedata": {
+            "BrokenA": {"time": "bad"},
+            "BrokenB": {"position": "nope"}
+        }
+    }"#;
+    assert_eq!(
+        parse_velocidrone_json(all_malformed),
+        VelocidroneEvent::Unknown {
+            raw: all_malformed.into()
+        }
+    );
+
+    assert_eq!(
+        parse_velocidrone_json(r#"{"racedata":{}}"#),
+        VelocidroneEvent::RaceData {
+            pilots: BTreeMap::new()
+        }
+    );
+}
+
+#[test]
 fn parse_capture_event_handles_lifecycle_text_and_binary() {
     let lifecycle = [
         CaptureEvent::SessionStarted {

@@ -256,7 +256,18 @@ fn is_loopback_url(raw: &str) -> bool {
         || host_port.starts_with("[::1]")
 }
 
-/// Async Firebase Realtime Database REST `PATCH` publisher backed by `reqwest` (`rustls-tls`).
+/// Returns the bounded retry backoff delay (`1s -> 2s -> 5s` cap) for a consecutive failure
+/// step.
+pub const fn retry_backoff_delay(failure_step: u32) -> Duration {
+    match failure_step {
+        0 => Duration::from_secs(1),
+        1 => Duration::from_secs(2),
+        _ => Duration::from_secs(5),
+    }
+}
+
+/// Async Firebase Realtime Database REST `PATCH` / `DELETE` publisher backed by `reqwest`
+/// (`rustls-tls`).
 #[derive(Debug, Clone)]
 pub struct FirebaseRtdbPublisher {
     client: reqwest::Client,
@@ -282,18 +293,21 @@ impl FirebaseRtdbPublisher {
         &self.config
     }
 
-    /// Sends a single `PATCH` request to `<database_url><subtree.path_suffix()>`.
-    pub async fn patch_subtree(
+    fn build_request(
         &self,
+        method: reqwest::Method,
         subtree: RtdbSubtree,
-        payload: &serde_json::Value,
-    ) -> Result<(), SinkError> {
+    ) -> Result<reqwest::RequestBuilder, SinkError> {
         let url = self.config.subtree_url(subtree)?;
-        let request = self.client.patch(url).json(payload);
+        let request = self.client.request(method, url);
         let request = match &self.config.auth_token {
             Some(token) => request.query(&[("auth", token)]),
             None => request,
         };
+        Ok(request)
+    }
+
+    async fn send_request(&self, request: reqwest::RequestBuilder) -> Result<(), SinkError> {
         let response = request
             .send()
             .await
@@ -309,10 +323,38 @@ impl FirebaseRtdbPublisher {
         })
     }
 
+    /// Sends a single `PATCH` request to `<database_url><subtree.path_suffix()>`.
+    pub async fn patch_subtree(
+        &self,
+        subtree: RtdbSubtree,
+        payload: &serde_json::Value,
+    ) -> Result<(), SinkError> {
+        let request = self
+            .build_request(reqwest::Method::PATCH, subtree)?
+            .json(payload);
+        self.send_request(request).await
+    }
+
+    /// Sends a single `DELETE` request to `<database_url><subtree.path_suffix()>`.
+    pub async fn delete_subtree(&self, subtree: RtdbSubtree) -> Result<(), SinkError> {
+        let request = self.build_request(reqwest::Method::DELETE, subtree)?;
+        self.send_request(request).await
+    }
+
+    /// Dispatches an [`RtdbPatch`] as `DELETE` when `patch.payload` is JSON `null`, or `PATCH`
+    /// otherwise.
+    pub async fn send_subtree_update(&self, patch: &RtdbPatch) -> Result<(), SinkError> {
+        if patch.payload.is_null() {
+            self.delete_subtree(patch.subtree).await
+        } else {
+            self.patch_subtree(patch.subtree, &patch.payload).await
+        }
+    }
+
     /// Sends a slice of [`RtdbPatch`] updates sequentially.
     pub async fn send_patches(&self, patches: &[RtdbPatch]) -> Result<(), SinkError> {
         for patch in patches {
-            self.patch_subtree(patch.subtree, &patch.payload).await?;
+            self.send_subtree_update(patch).await?;
         }
         Ok(())
     }
@@ -338,6 +380,20 @@ impl FirebaseRtdbPublisher {
 struct PublisherLoopState {
     pending: PendingPatches,
     last_active_heat_sent_at: Option<UnixMicros>,
+    retry_after: Option<UnixMicros>,
+    backoff_step: u32,
+}
+
+#[derive(Default)]
+struct AttemptedReliablePatches {
+    meta: Option<LiveEventMeta>,
+    bracket: Option<LiveBracketState>,
+}
+
+#[derive(Default, Clone, Copy)]
+struct FlushOutcome {
+    reliable_attempted: bool,
+    reliable_failed: bool,
 }
 
 enum PublisherStep {
@@ -356,6 +412,8 @@ pub async fn run_firebase_publisher(
     let mut state = PublisherLoopState {
         pending: PendingPatches::default(),
         last_active_heat_sent_at: None,
+        retry_after: None,
+        backoff_step: 0,
     };
     let mut interval = tokio::time::interval(publisher.config().min_active_heat_interval);
     let mut step = PublisherStep::Continue;
@@ -382,15 +440,49 @@ async fn step_publisher_loop(
 ) -> PublisherStep {
     tokio::select! {
         maybe_update = rx.recv() => handle_incoming_update(publisher, clock, state, maybe_update).await,
-        _ = interval.tick() => {
-            flush_best_effort(publisher, clock.now(), state).await;
-            PublisherStep::Continue
+        () = wait_for_next_flush(interval, state.retry_after, clock.now()) => {
+            flush_and_continue(publisher, clock, state).await
         }
-        () = wait_for_shutdown_signal(shutdown_rx) => {
-            flush_best_effort(publisher, clock.now(), state).await;
-            PublisherStep::Stop
-        }
+        () = wait_for_shutdown_signal(shutdown_rx) => flush_and_stop(publisher, clock, state).await,
     }
+}
+
+async fn wait_for_next_flush(
+    interval: &mut tokio::time::Interval,
+    retry_after: Option<UnixMicros>,
+    now: UnixMicros,
+) {
+    tokio::select! {
+        _ = interval.tick() => {}
+        () = wait_for_retry(retry_after, now) => {}
+    }
+}
+
+async fn flush_and_continue(
+    publisher: &FirebaseRtdbPublisher,
+    clock: &dyn Clock,
+    state: &mut PublisherLoopState,
+) -> PublisherStep {
+    flush_best_effort(publisher, clock.now(), state).await;
+    PublisherStep::Continue
+}
+
+async fn flush_and_stop(
+    publisher: &FirebaseRtdbPublisher,
+    clock: &dyn Clock,
+    state: &mut PublisherLoopState,
+) -> PublisherStep {
+    flush_best_effort(publisher, clock.now(), state).await;
+    PublisherStep::Stop
+}
+
+async fn wait_for_retry(retry_after: Option<UnixMicros>, now: UnixMicros) {
+    let Some(deadline) = retry_after else {
+        std::future::pending::<()>().await;
+        return;
+    };
+    let delay = deadline.elapsed_since(now).as_duration();
+    tokio::time::sleep(delay).await;
 }
 
 async fn wait_for_shutdown_signal(shutdown_rx: &mut watch::Receiver<bool>) {
@@ -412,30 +504,125 @@ async fn handle_incoming_update(
     PublisherStep::Continue
 }
 
+fn take_eligible_pending(state: &mut PublisherLoopState, now: UnixMicros) -> PendingPatches {
+    let retry_ready = state.retry_after.is_none_or(|deadline| now >= deadline);
+    if retry_ready {
+        return std::mem::take(&mut state.pending);
+    }
+    PendingPatches {
+        meta: None,
+        bracket: None,
+        active_heat: state.pending.active_heat.take(),
+    }
+}
+
+fn merge_remaining_pending(pending: &mut PendingPatches, remaining: PendingPatches) {
+    if pending.meta.is_none() {
+        pending.meta = remaining.meta;
+    }
+    if pending.bracket.is_none() {
+        pending.bracket = remaining.bracket;
+    }
+    if pending.active_heat.is_none() {
+        pending.active_heat = remaining.active_heat;
+    }
+}
+
 async fn flush_best_effort(
     publisher: &FirebaseRtdbPublisher,
     now: UnixMicros,
     state: &mut PublisherLoopState,
 ) {
-    if state.pending.is_empty() {
+    let eligible = take_eligible_pending(state, now);
+    if eligible.is_empty() {
         return;
     }
-    let pending = std::mem::take(&mut state.pending);
+    let attempted = AttemptedReliablePatches {
+        meta: eligible.meta.clone(),
+        bracket: eligible.bracket.clone(),
+    };
     let (remaining, next_sent_at, patches) = plan_rtdb_flush(
-        pending,
+        eligible,
         state.last_active_heat_sent_at,
         now,
         publisher.config().min_active_heat_interval,
     );
-    state.pending = remaining;
+    merge_remaining_pending(&mut state.pending, remaining);
     state.last_active_heat_sent_at = next_sent_at;
+    let mut outcome = FlushOutcome::default();
     for patch in &patches {
-        send_patch_best_effort(publisher, patch).await;
+        send_patch_best_effort(publisher, patch, &attempted, state, &mut outcome).await;
+    }
+    update_retry_backoff(state, now, outcome);
+}
+
+async fn send_patch_best_effort(
+    publisher: &FirebaseRtdbPublisher,
+    patch: &RtdbPatch,
+    attempted: &AttemptedReliablePatches,
+    state: &mut PublisherLoopState,
+    outcome: &mut FlushOutcome,
+) {
+    mark_reliable_attempted(patch.subtree, outcome);
+    if let Err(err) = publisher.send_subtree_update(patch).await {
+        log_and_requeue_patch_failure(patch.subtree, &err, attempted, state, outcome);
     }
 }
 
-async fn send_patch_best_effort(publisher: &FirebaseRtdbPublisher, patch: &RtdbPatch) {
-    if let Err(err) = publisher.patch_subtree(patch.subtree, &patch.payload).await {
-        tracing::warn!(subtree = ?patch.subtree, error = %err, "firebase RTDB patch failed");
+const fn mark_reliable_attempted(subtree: RtdbSubtree, outcome: &mut FlushOutcome) {
+    if matches!(
+        subtree,
+        RtdbSubtree::Meta | RtdbSubtree::StandingsAndBracket
+    ) {
+        outcome.reliable_attempted = true;
+    }
+}
+
+fn log_and_requeue_patch_failure(
+    subtree: RtdbSubtree,
+    err: &SinkError,
+    attempted: &AttemptedReliablePatches,
+    state: &mut PublisherLoopState,
+    outcome: &mut FlushOutcome,
+) {
+    tracing::warn!(subtree = ?subtree, error = %err, "firebase RTDB patch failed");
+    requeue_failed_reliable_patch(subtree, attempted, state, outcome);
+}
+
+fn requeue_failed_reliable_patch(
+    subtree: RtdbSubtree,
+    attempted: &AttemptedReliablePatches,
+    state: &mut PublisherLoopState,
+    outcome: &mut FlushOutcome,
+) {
+    match subtree {
+        RtdbSubtree::Meta => {
+            requeue_if_empty(&mut state.pending.meta, attempted.meta.clone());
+            outcome.reliable_failed = true;
+        }
+        RtdbSubtree::StandingsAndBracket => {
+            requeue_if_empty(&mut state.pending.bracket, attempted.bracket.clone());
+            outcome.reliable_failed = true;
+        }
+        RtdbSubtree::ActiveHeat => {}
+    }
+}
+
+fn requeue_if_empty<T>(slot: &mut Option<T>, value: Option<T>) {
+    if slot.is_none() {
+        *slot = value;
+    }
+}
+
+fn update_retry_backoff(state: &mut PublisherLoopState, now: UnixMicros, outcome: FlushOutcome) {
+    if outcome.reliable_failed {
+        let delay = retry_backoff_delay(state.backoff_step);
+        state.retry_after = Some(now.saturating_add(delay));
+        state.backoff_step = state.backoff_step.saturating_add(1);
+        return;
+    }
+    if outcome.reliable_attempted {
+        state.retry_after = None;
+        state.backoff_step = 0;
     }
 }

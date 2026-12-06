@@ -139,12 +139,15 @@ fn parse_spectator_change_value(val: &Value) -> Option<VelocidroneEvent> {
 
 fn parse_race_data_value(val: &Value) -> Option<VelocidroneEvent> {
     let obj = val.as_object()?;
-    let pilots = obj
+    let pilots: BTreeMap<String, PilotTelemetry> = obj
         .iter()
-        .map(|(name, pilot_val)| {
+        .filter_map(|(name, pilot_val)| {
             parse_pilot_telemetry(pilot_val).map(|telemetry| (name.clone(), telemetry))
         })
-        .collect::<Option<BTreeMap<String, PilotTelemetry>>>()?;
+        .collect();
+    if !obj.is_empty() && pilots.is_empty() {
+        return None;
+    }
     Some(VelocidroneEvent::RaceData { pilots })
 }
 

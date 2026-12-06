@@ -33,10 +33,8 @@ use crate::tui::run_interactive_tui;
 
 const MARKER_CHANNEL_CAPACITY: usize = 32;
 
-/// Initializes tracing, parses CLI arguments from the environment, and runs the chosen subcommand.
+/// Parses CLI arguments from the environment and runs the chosen subcommand.
 pub async fn run_from_env() -> anyhow::Result<()> {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"));
-    let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
     let cli = Cli::parse();
     run_command(cli.command).await
 }
@@ -58,6 +56,7 @@ pub async fn run_live(args: RunArgs) -> anyhow::Result<()> {
     let mut options = merge_run_config(base, &args)?;
     options.firebase_auth_token = read_firebase_auth_env(&options.firebase_auth_env);
     let headless = options.headless;
+    init_session_tracing(headless);
     let local_ws_addr = options.local_ws_addr;
     let firebase_enabled = options.firebase_url.is_some();
 
@@ -74,6 +73,7 @@ pub async fn run_replay(args: ReplayArgs) -> anyhow::Result<()> {
     let base = load_or_default_cli_config(args.config.as_deref())?;
     let options = merge_replay_config(base, &args)?;
     let headless = options.headless;
+    init_session_tracing(headless);
     let wait_on_eof = !headless;
     let local_ws_addr = options.local_ws_addr;
 
@@ -91,6 +91,7 @@ pub async fn run_resume(args: ResumeArgs) -> anyhow::Result<()> {
     let mut options = merge_resume_config(base, &args)?;
     options.firebase_auth_token = read_firebase_auth_env(&options.firebase_auth_env);
     let headless = options.headless;
+    init_session_tracing(headless);
     let local_ws_addr = options.local_ws_addr;
     let firebase_enabled = options.firebase_url.is_some();
 
@@ -104,6 +105,7 @@ pub async fn run_resume(args: ResumeArgs) -> anyhow::Result<()> {
 
 /// Runs the interactive `vd-cli capture` session until `Ctrl+C` is pressed.
 pub async fn run_capture(args: CaptureArgs) -> anyhow::Result<()> {
+    init_console_tracing();
     let clock = SystemClock;
     let output_path = args
         .output
@@ -139,6 +141,7 @@ pub async fn run_capture(args: CaptureArgs) -> anyhow::Result<()> {
 
 /// Runs the offline `vd-cli inspect` analyzer, printing the report and writing `--dump-report`.
 pub async fn run_inspect(args: InspectArgs) -> anyhow::Result<()> {
+    init_console_tracing();
     let path = args.path;
     let report = tokio::task::spawn_blocking(move || inspect_capture_file(&path)).await??;
     let markdown = render_markdown_report(&report);
@@ -274,4 +277,47 @@ fn print_session_summary(state: &EventState) {
         state.phase,
         state.time_trials.len()
     );
+}
+
+fn default_env_filter() -> EnvFilter {
+    EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"))
+}
+
+fn init_console_tracing() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(default_env_filter())
+        .try_init();
+}
+
+fn init_session_tracing(headless: bool) {
+    if headless {
+        init_console_tracing();
+        return;
+    }
+    init_tui_tracing();
+}
+
+fn init_tui_tracing() {
+    if let Some(file) = open_tui_log_file() {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(default_env_filter())
+            .with_ansi(false)
+            .with_writer(std::sync::Mutex::new(file))
+            .try_init();
+        return;
+    }
+    // Suppress console tracing in interactive TUI mode so raw logs never corrupt the alternate screen.
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(default_env_filter())
+        .with_writer(std::io::sink)
+        .try_init();
+}
+
+fn open_tui_log_file() -> Option<std::fs::File> {
+    let path = std::env::var_os("VD_LOG_FILE").filter(|value| !value.is_empty())?;
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .ok()
 }

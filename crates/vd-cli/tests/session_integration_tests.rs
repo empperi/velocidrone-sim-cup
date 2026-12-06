@@ -17,7 +17,7 @@ use vd_cli::{
 };
 use vd_core::{DirectorCommand, EngineOutput, EventState, StateDiff};
 use vd_sinks::{FirebaseSinkUpdate, LiveStateSnapshot, LocalLiveHub, load_json_checkpoint};
-use vd_types::time::{Clock, FakeClock, UnixMicros};
+use vd_types::time::{Clock, FakeClock, SystemClock, UnixMicros};
 use vd_types::{
     DirectorAlert, EventConfig, EventPhase, EventResult, FinalsConfig, RaceTimeMs, TimeTrialMetric,
 };
@@ -512,5 +512,177 @@ async fn session_outputs_routes_diffs_to_hub_firebase_checkpoint_and_export() ->
         fb_rx.recv().await,
         Some(FirebaseSinkUpdate::Meta(_))
     ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn replay_continues_and_emits_sink_error_alert_when_checkpoint_write_fails()
+-> anyhow::Result<()> {
+    let dir = tempdir()?;
+    let bad_checkpoint_path = dir.path().join("checkpoint_dir");
+    std::fs::create_dir(&bad_checkpoint_path)?;
+    let options = replay_options(
+        PathBuf::from(MULTIPLAYER_HOST_FIXTURE),
+        bad_checkpoint_path,
+        Some(dir.path().join("event-result.json")),
+    );
+    let clock = FakeClock::new(UnixMicros::from_micros(1_796_566_331_000_000));
+    let (mut handles, channels) = session_channel_pair(options.local_ws_addr, false, None);
+
+    let session_task = tokio::spawn(run_replay_session(options, clock, None, true, channels));
+
+    let eof_snap = wait_for_snapshot(
+        &mut handles.snapshot_rx,
+        |s| {
+            s.recent_logs.iter().any(|l| l.contains("EOF"))
+                && s.alerts
+                    .iter()
+                    .any(|a| matches!(a, DirectorAlert::SinkError { .. }))
+        },
+        "replay EOF with SinkError alert",
+    )
+    .await?;
+
+    assert_eq!(eof_snap.state.time_trials.len(), 1);
+    assert_eq!(eof_snap.state.time_trials[0].runs_count, 2);
+    assert!(
+        eof_snap
+            .recent_logs
+            .iter()
+            .any(|l| l.starts_with("Sink output failed:"))
+    );
+    assert!(eof_snap.alerts.iter().any(|a| matches!(
+        a,
+        DirectorAlert::SinkError { sink, .. } if sink == "session_output"
+    )));
+
+    send_cmd_and_wait(
+        &mut handles,
+        DirectorCommand::CloseTimeTrials,
+        |s| s.state.phase == EventPhase::BracketPreview,
+        "BracketPreview after SinkError",
+    )
+    .await?;
+
+    let _ = handles.shutdown_tx.send(true);
+    let final_state = session_task.await??;
+    assert_eq!(final_state.phase, EventPhase::BracketPreview);
+    assert_eq!(final_state.time_trials[0].runs_count, 2);
+    Ok(())
+}
+
+fn ws_record_line(seq: u64, ts_unix_us: u64, elapsed_us: u64, raw: &str) -> String {
+    serde_json::json!({
+        "v": 1,
+        "seq": seq,
+        "ts_unix_us": ts_unix_us,
+        "elapsed_us": elapsed_us,
+        "event": {
+            "kind": "ws_text",
+            "raw": raw,
+        }
+    })
+    .to_string()
+}
+
+fn heat_record_lines(start_seq: u64, base_ts: u64, t0: u64, name: &str, uid: u64) -> [String; 5] {
+    [
+        ws_record_line(
+            start_seq,
+            base_ts,
+            base_ts - t0,
+            r#"{"racestatus":{"raceAction":"start"}}"#,
+        ),
+        ws_record_line(
+            start_seq + 1,
+            base_ts + 9_000_000,
+            base_ts + 9_000_000 - t0,
+            &pilot_frame(name, 1, 1, 1, "10.000", "False", uid),
+        ),
+        ws_record_line(
+            start_seq + 2,
+            base_ts + 19_000_000,
+            base_ts + 19_000_000 - t0,
+            &pilot_frame(name, 1, 2, 1, "20.000", "False", uid),
+        ),
+        ws_record_line(
+            start_seq + 3,
+            base_ts + 29_000_000,
+            base_ts + 29_000_000 - t0,
+            &pilot_frame(name, 1, 3, 57, "30.000", "True", uid),
+        ),
+        ws_record_line(
+            start_seq + 4,
+            base_ts + 30_000_000,
+            base_ts + 30_000_000 - t0,
+            r#"{"racestatus":{"raceAction":"race finished"}}"#,
+        ),
+    ]
+}
+
+fn write_two_heat_tiebreak_capture(capture_path: &Path, t0: u64) -> anyhow::Result<()> {
+    let session = ws_record_line(
+        0,
+        t0,
+        0,
+        r#"{"session":{"playerName":"Alpha","sessionName":"TT","sceneryTitle":"Stadium","trackName":"Neon+Loop","raceLength":"3","RaceMode":"Single","quadType":"AUTO","quadSize":"5inch"}}"#,
+    );
+    let mut lines = vec![session];
+    lines.extend(heat_record_lines(1, t0 + 1_000_000, t0, "Alpha", 101));
+    lines.extend(heat_record_lines(6, t0 + 40_000_000, t0, "Bravo", 202));
+    std::fs::write(capture_path, lines.join("\n"))?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn replay_uses_capture_timestamps_for_non_zero_achieved_at_with_system_clock()
+-> anyhow::Result<()> {
+    let dir = tempdir()?;
+    let capture_path = dir.path().join("two_heats_tiebreak.jsonl");
+    let checkpoint_path = dir.path().join("cp.json");
+    let t0 = 1_700_000_000_000_000_u64;
+    write_two_heat_tiebreak_capture(&capture_path, t0)?;
+
+    let mut options = replay_options(capture_path, checkpoint_path, None);
+    options.headless = false;
+    let (mut handles, channels) = session_channel_pair(options.local_ws_addr, false, None);
+
+    let session_task = tokio::spawn(run_replay_session(
+        options,
+        SystemClock,
+        None,
+        true,
+        channels,
+    ));
+
+    wait_for_snapshot(
+        &mut handles.snapshot_rx,
+        |s| s.recent_logs.iter().any(|l| l.contains("EOF")),
+        "replay EOF before manual CommitHeat",
+    )
+    .await?;
+
+    let committed_snap = send_cmd_and_wait(
+        &mut handles,
+        DirectorCommand::CommitHeat,
+        |s| s.state.time_trials.len() == 2,
+        "both pilots committed via manual CommitHeat",
+    )
+    .await?;
+
+    assert_eq!(committed_snap.state.time_trials[0].pilot_name, "Alpha");
+    assert_eq!(committed_snap.state.time_trials[1].pilot_name, "Bravo");
+    assert!(committed_snap.state.time_trials[0].achieved_at.as_micros() > 0);
+    assert!(
+        committed_snap.state.time_trials[1].achieved_at
+            > committed_snap.state.time_trials[0].achieved_at
+    );
+    assert_eq!(
+        committed_snap.state.updated_at,
+        UnixMicros::from_micros(t0 + 70_000_000)
+    );
+
+    let _ = handles.shutdown_tx.send(true);
+    let _final_state = session_task.await??;
     Ok(())
 }

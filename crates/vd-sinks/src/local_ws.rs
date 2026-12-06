@@ -168,7 +168,7 @@ async fn handle_ws_client(mut socket: WebSocket, hub: LocalLiveHub) {
     }
     let mut step = WsStep::Continue;
     while matches!(step, WsStep::Continue) {
-        step = forward_next_ws_event(&mut socket, &mut rx).await;
+        step = forward_next_ws_event(&mut socket, &mut rx, &hub).await;
     }
 }
 
@@ -198,9 +198,10 @@ async fn send_initial_snapshot(socket: &mut WebSocket, snapshot: &LiveStateSnaps
 async fn forward_next_ws_event(
     socket: &mut WebSocket,
     rx: &mut broadcast::Receiver<LiveFeedMessage>,
+    hub: &LocalLiveHub,
 ) -> WsStep {
     tokio::select! {
-        recv_result = rx.recv() => handle_broadcast_recv(socket, recv_result).await,
+        recv_result = rx.recv() => handle_broadcast_recv(socket, recv_result, hub).await,
         client_msg = socket.recv() => handle_client_frame(socket, client_msg).await,
     }
 }
@@ -208,13 +209,26 @@ async fn forward_next_ws_event(
 async fn handle_broadcast_recv(
     socket: &mut WebSocket,
     recv_result: Result<LiveFeedMessage, broadcast::error::RecvError>,
+    hub: &LocalLiveHub,
 ) -> WsStep {
-    let msg = match recv_result {
-        Ok(msg) => msg,
-        Err(broadcast::error::RecvError::Lagged(_)) => return WsStep::Continue,
-        Err(broadcast::error::RecvError::Closed) => return WsStep::Close,
-    };
-    if send_feed_message(socket, &msg).await {
+    match recv_result {
+        Ok(msg) => send_ws_step(socket, &msg).await,
+        Err(broadcast::error::RecvError::Lagged(_)) => resync_ws_client(socket, hub).await,
+        Err(broadcast::error::RecvError::Closed) => WsStep::Close,
+    }
+}
+
+async fn send_ws_step(socket: &mut WebSocket, msg: &LiveFeedMessage) -> WsStep {
+    if send_feed_message(socket, msg).await {
+        WsStep::Continue
+    } else {
+        WsStep::Close
+    }
+}
+
+async fn resync_ws_client(socket: &mut WebSocket, hub: &LocalLiveHub) -> WsStep {
+    let snapshot = hub.snapshot().await;
+    if send_initial_snapshot(socket, &snapshot).await {
         WsStep::Continue
     } else {
         WsStep::Close

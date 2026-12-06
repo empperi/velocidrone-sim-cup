@@ -291,3 +291,28 @@ fn alert_and_cup_config_json_roundtrip() {
     let cup_json = serde_json::to_string(&cup).unwrap();
     assert_eq!(serde_json::from_str::<CupConfig>(&cup_json).unwrap(), cup);
 }
+
+#[test]
+fn uncommitted_heat_and_sink_error_alerts_roundtrip() {
+    let pending = DirectorAlert::UncommittedHeatPending { heat_number: 2 };
+    let pending_json = serde_json::to_string(&pending).unwrap();
+    assert!(pending_json.contains("\"uncommittedHeatPending\""));
+    assert!(pending_json.contains("\"heatNumber\":2"));
+    assert_eq!(
+        serde_json::from_str::<DirectorAlert>(&pending_json).unwrap(),
+        pending
+    );
+
+    let sink_err = DirectorAlert::SinkError {
+        sink: "firebase".to_owned(),
+        message: "timeout".to_owned(),
+    };
+    let sink_json = serde_json::to_string(&sink_err).unwrap();
+    assert!(sink_json.contains("\"sinkError\""));
+    assert!(sink_json.contains("\"sink\":\"firebase\""));
+    assert!(sink_json.contains("\"message\":\"timeout\""));
+    assert_eq!(
+        serde_json::from_str::<DirectorAlert>(&sink_json).unwrap(),
+        sink_err
+    );
+}

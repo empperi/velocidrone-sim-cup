@@ -196,3 +196,59 @@ async fn empty_hub_with_zero_capacity_streams_first_live_update() {
     shutdown_tx.send(true).unwrap();
     server.await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn lagged_websocket_client_resyncs_from_hub_snapshot() {
+    let hub = LocalLiveHub::new(2);
+    let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+    let (bound_addr, listener, router) = bind_local_live(loopback, hub.clone()).await.unwrap();
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let server = tokio::spawn(serve_local_live(listener, router, shutdown_rx));
+
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{bound_addr}/ws"))
+        .await
+        .unwrap();
+
+    let handshake_meta = sample_meta("Handshake");
+    hub.update_meta(handshake_meta.clone()).await;
+    assert_eq!(
+        read_ws_feed_message(&mut ws).await.unwrap(),
+        LiveFeedMessage::Meta(handshake_meta)
+    );
+
+    let latest_bracket = sample_bracket();
+    let latest_heat = sample_heat(4);
+    let latest_meta = sample_meta("Latest After Lag");
+
+    hub.update_meta(sample_meta("Dropped 1")).await;
+    hub.update_meta(sample_meta("Dropped 2")).await;
+    hub.update_bracket(latest_bracket.clone()).await;
+    hub.update_active_heat(Some(latest_heat.clone())).await;
+    hub.update_meta(latest_meta.clone()).await;
+
+    let mut saw_latest_meta = false;
+    let mut saw_latest_bracket = false;
+    let mut saw_latest_heat = false;
+
+    let resync_future = async {
+        while !(saw_latest_meta && saw_latest_bracket && saw_latest_heat) {
+            match read_ws_feed_message(&mut ws).await.unwrap() {
+                LiveFeedMessage::Meta(meta) if meta == latest_meta => saw_latest_meta = true,
+                LiveFeedMessage::Bracket(bracket) if bracket == latest_bracket => {
+                    saw_latest_bracket = true;
+                }
+                LiveFeedMessage::ActiveHeat(Some(heat)) if heat == latest_heat => {
+                    saw_latest_heat = true;
+                }
+                _ => {}
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(2), resync_future)
+        .await
+        .expect("lagged websocket client did not receive resynced snapshot in time");
+
+    ws.close(None).await.unwrap();
+    shutdown_tx.send(true).unwrap();
+    server.await.unwrap().unwrap();
+}

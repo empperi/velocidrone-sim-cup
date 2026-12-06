@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -30,11 +31,19 @@ pub fn write_event_result(path: &Path, result: &EventResult) -> Result<(), SinkE
     write_bytes_atomic(path, &bytes)
 }
 
+static NEXT_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
 fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), SinkError> {
     ensure_parent_dir(path)?;
     let tmp_path = sibling_temp_path(path);
-    write_and_sync(&tmp_path, bytes)?;
-    std::fs::rename(&tmp_path, path)?;
+    let write_result = write_and_sync(&tmp_path, bytes).and_then(|()| {
+        std::fs::rename(&tmp_path, path)?;
+        Ok(())
+    });
+    if let Err(err) = write_result {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
     Ok(())
 }
 
@@ -47,8 +56,10 @@ fn ensure_parent_dir(path: &Path) -> Result<(), SinkError> {
 }
 
 fn sibling_temp_path(path: &Path) -> PathBuf {
+    let pid = std::process::id();
+    let seq = NEXT_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let mut os = OsString::from(path.as_os_str());
-    os.push(".tmp");
+    os.push(format!(".{pid}.{seq}.tmp"));
     PathBuf::from(os)
 }
 

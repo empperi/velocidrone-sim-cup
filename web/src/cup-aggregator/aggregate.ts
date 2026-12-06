@@ -73,6 +73,24 @@ interface RawPilotRaceEntry {
   readonly breakdown: Omit<PilotRaceBreakdown, 'counted'>;
 }
 
+function normalizePilotName(pilotName: string): string {
+  return pilotName.trim().toLowerCase();
+}
+
+function compareCodePoint(a: string, b: string): number {
+  if (a < b) {
+    return -1;
+  }
+  return a > b ? 1 : 0;
+}
+
+function sortRacesChronologically(races: readonly RaceArchiveEntry[]): readonly RaceArchiveEntry[] {
+  return races.toSorted((a, b) => {
+    const timeDiff = a.result.completedAt - b.result.completedAt;
+    return timeDiff !== 0 ? timeDiff : compareCodePoint(a.raceSlug, b.raceSlug);
+  });
+}
+
 /**
  * Builds a deterministic pilot identity key preferring numeric `uid` when available.
  */
@@ -80,7 +98,7 @@ export function pilotIdentityKey(pilotName: string, uid: PilotUid | null): strin
   if (uid !== null) {
     return `uid:${uid}`;
   }
-  return `name:${pilotName.trim().toLowerCase()}`;
+  return `name:${normalizePilotName(pilotName)}`;
 }
 
 /**
@@ -191,20 +209,34 @@ function compareCupPilots(
   if (recentDiff !== 0) {
     return recentDiff;
   }
-  return a.pilotName.localeCompare(b.pilotName);
+  return compareCodePoint(a.pilotName, b.pilotName);
+}
+
+function buildNameToUidMap(races: readonly RaceArchiveEntry[]): ReadonlyMap<string, PilotUid> {
+  const entries = races.flatMap((race) =>
+    race.result.overallStandings
+      .filter((standing): standing is OverallStanding & { readonly uid: PilotUid } => standing.uid !== null)
+      .map((standing): readonly [string, PilotUid] => [
+        normalizePilotName(standing.pilotName),
+        standing.uid,
+      ]),
+  );
+  return new Map(entries);
 }
 
 function extractRawEntries(
   config: CupConfig,
   races: readonly RaceArchiveEntry[],
 ): readonly RawPilotRaceEntry[] {
+  const nameToUid = buildNameToUidMap(races);
   return races.flatMap((race) =>
     race.result.overallStandings.map((standing) => {
       const score = pointsForRaceStanding(config, standing);
+      const uid = standing.uid ?? nameToUid.get(normalizePilotName(standing.pilotName)) ?? null;
       return {
-        key: pilotIdentityKey(standing.pilotName, standing.uid),
+        key: pilotIdentityKey(standing.pilotName, uid),
         pilotName: standing.pilotName,
-        uid: standing.uid,
+        uid,
         breakdown: {
           raceSlug: race.raceSlug,
           eventId: race.result.event.eventId,
@@ -259,7 +291,8 @@ export function computeCupStandings(
   config: CupConfig,
   races: readonly RaceArchiveEntry[],
 ): CupStandingsSummary {
-  const rawEntries = extractRawEntries(config, races);
+  const sortedRaces = sortRacesChronologically(races);
+  const rawEntries = extractRawEntries(config, sortedRaces);
   const grouped = rawEntries.reduce<Readonly<Record<string, readonly RawPilotRaceEntry[]>>>(
     (acc, entry) => ({
       ...acc,
@@ -267,12 +300,12 @@ export function computeCupStandings(
     }),
     {},
   );
-  const raceSlugsNewestFirst = races.map((race) => race.raceSlug).toReversed();
+  const raceSlugsNewestFirst = sortedRaces.map((race) => race.raceSlug).toReversed();
   const unsorted = Object.entries(grouped).map(([key, entries]) =>
-    buildPilotStanding(key, entries, config, races.length),
+    buildPilotStanding(key, entries, config, sortedRaces.length),
   );
   const standings = unsorted
     .toSorted((a, b) => compareCupPilots(a, b, raceSlugsNewestFirst))
     .map((pilot, index) => ({ ...pilot, rank: index + 1 }));
-  return { config, races, standings };
+  return { config, races: sortedRaces, standings };
 }
