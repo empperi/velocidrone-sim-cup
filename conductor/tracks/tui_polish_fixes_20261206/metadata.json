@@ -2,7 +2,7 @@
   "track_id": "tui_polish_fixes_20261206",
   "type": "bug",
   "status": "new",
-  "description": "Fix Windows arrow-key handling triggering Quit, contain command errors inside the Ratatui layout without raw stdout/stderr bleed-through, and investigate single-pilot CloseTimeTrials empty-roster error.",
+  "description": "Live session reliability, TUI key/logging fixes, uncommitted-heat protection, non-host Finals support, replay timestamp determinism, and Firebase RTDB wire-format readiness.",
   "created_at": "2026-12-06T18:13:00+02:00",
-  "updated_at": "2026-12-06T18:13:00+02:00"
+  "updated_at": "2026-12-06T21:00:00+02:00"
 }
