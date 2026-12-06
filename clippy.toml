@@ -1,0 +1,14 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+
+cognitive-complexity-threshold = 10
+too-many-lines-threshold = 50
+
+disallowed-methods = [
+    { path = "std::time::SystemTime::now", reason = "Read wall-clock time exclusively via vd_types::time::Clock (SystemClock in prod, FakeClock in tests)." },
+    { path = "std::time::Instant::now", reason = "Use vd_types::time::Clock and typed UnixMicros/ElapsedMicros instead of raw Instant::now()." },
+    { path = "tokio::time::Instant::now", reason = "Use vd_types::time::Clock and typed UnixMicros/ElapsedMicros instead of raw tokio Instant::now()." },
+    { path = "chrono::Utc::now", reason = "Sample current time via vd_types::time::Clock and convert UnixMicros to DateTime purely." },
+    { path = "chrono::Local::now", reason = "Sample current time via vd_types::time::Clock rather than reading OS wall clock directly." },
+]

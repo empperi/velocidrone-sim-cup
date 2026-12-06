@@ -1,0 +1,20 @@
+# Conductor Project Context Index
+
+Welcome to the **Velocidrone Simulator Racing Cup Tracker** Conductor workspace. This directory provides persistent specification, architecture, workflow, and track context for human maintainers and semi-autonomous coding agents.
+
+## Core Context Documents
+- [Product Overview](./product.md) — Vision, target users, race format overview, and goals
+- [Product & Architecture Guidelines](./product-guidelines.md) — Architectural invariants, crate boundaries, and parallel-agent isolation rules
+- [Technology Stack](./tech-stack.md) — Languages, libraries, frameworks, and cloud infrastructure
+- [Development Workflow](./workflow.md) — Agentic execution protocol, TDD loop, and verification gates
+- [System Design Document](../docs/design.md) — Full end-to-end architectural and mathematical design reference
+
+## Code Style Guides & Linter Configs
+- [General Code Style & Design Guide](./code_styleguides/general.md) — Functional Core / Imperative Shell, SRP, max 1-level nesting, `Clock` abstraction, comments, and Fakes-over-Mocks
+- [Rust Style Guide](./code_styleguides/rust.md)
+- [TypeScript & Vue 3 Style Guide](./code_styleguides/typescript-vue.md)
+- [Linter & Formatter Configurations](./linter-configs.md) — Root `rustfmt.toml`, `clippy.toml`, `[workspace.lints]`, and `eslint.config.ts` rules
+
+## Tracks
+- [Master Tracks Registry](./tracks.md)
+  - [Track 1: Velocidrone WebSocket Protocol Capture & Cargo Workspace Skeleton](./tracks/ws_protocol_capture_20261206/index.md)

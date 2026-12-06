@@ -1,0 +1,8 @@
+{
+  "track_id": "ws_protocol_capture_20261206",
+  "type": "feature",
+  "status": "new",
+  "description": "Bootstrap the Rust Cargo workspace skeleton and implement Velocidrone WebSocket raw JSONL capture, live operator markers, auto-reconnect, and offline protocol inspection.",
+  "created_at": "2026-12-06T13:15:00+02:00",
+  "updated_at": "2026-12-06T13:15:00+02:00"
+}
