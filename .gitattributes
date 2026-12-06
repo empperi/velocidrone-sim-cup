@@ -1,0 +1,47 @@
+# Enforce LF line endings for all text files across platforms (including Windows checkouts)
+* text=auto eol=lf
+
+# Explicit text formats
+*.rs     text eol=lf
+*.toml   text eol=lf
+*.lock   text eol=lf
+*.ts     text eol=lf
+*.tsx    text eol=lf
+*.js     text eol=lf
+*.mjs    text eol=lf
+*.cjs    text eol=lf
+*.vue    text eol=lf
+*.html   text eol=lf
+*.css    text eol=lf
+*.scss   text eol=lf
+*.json   text eol=lf
+*.jsonl  text eol=lf
+*.md     text eol=lf
+*.yml    text eol=lf
+*.yaml   text eol=lf
+*.sh     text eol=lf
+*.ps1    text eol=lf
+
+# Windows batch scripts require CRLF in working tree to execute properly in cmd.exe (still stored as LF in Git)
+*.bat    text eol=crlf
+*.cmd    text eol=crlf
+
+# Binary assets
+*.png    binary
+*.jpg    binary
+*.jpeg   binary
+*.gif    binary
+*.webp   binary
+*.ico    binary
+*.woff   binary
+*.woff2  binary
+*.ttf    binary
+*.otf    binary
+*.wasm   binary
+*.exe    binary
+*.dll    binary
+*.so     binary
+*.dylib  binary
+*.pdb    binary
+*.zip    binary
+*.gz     binary
