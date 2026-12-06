@@ -22,7 +22,9 @@ pub use inspect::{
     fingerprint_json_shape, fold_record_into_stats, format_elapsed_mm_ss_mmm, inspect_capture_file,
     inspect_capture_reader, render_markdown_report,
 };
-pub use net::{detect_outbound_lan_ipv4, resolve_target_url, resolve_target_url_with};
+pub use net::{
+    DEFAULT_WS_PATH, detect_outbound_lan_ipv4, resolve_target_url, resolve_target_url_with,
+};
 pub use rate_monitor::{RateMonitorConfig, RateWindow, evaluate_frame_rate};
 pub use replay::{ReplaySpeed, ReplayStream, compute_replay_delay};
 pub use storage::{CaptureReadItem, CaptureReader, CaptureWriter};

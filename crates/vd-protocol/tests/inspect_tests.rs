@@ -267,3 +267,30 @@ fn shape_tie_breaking_and_elapsed_formatting_are_deterministic() {
     assert_eq!(report.shapes[0].shape, "{a: int}");
     assert_eq!(report.shapes[1].shape, "{z: int}");
 }
+
+#[test]
+fn inspect_decodes_utf8_json_inside_ws_binary_frames() {
+    let items = [
+        CaptureReadItem::Record(make_record(
+            0,
+            100,
+            CaptureEvent::from_bytes(br#"{"racestatus":{"raceAction":"start"}}"#),
+        )),
+        CaptureReadItem::Record(make_record(
+            1,
+            200,
+            CaptureEvent::from_bytes(&[0xFF, 0xFE, 0x00]),
+        )),
+    ];
+
+    let acc = items
+        .into_iter()
+        .fold(InspectionAccumulator::default(), fold_record_into_stats);
+    let report = finalize_inspection(acc);
+    assert_eq!(report.binary_frames, 2);
+    assert_eq!(report.valid_json_frames, 1);
+    assert_eq!(report.non_json_frames, 0);
+    assert_eq!(report.shapes.len(), 1);
+    assert_eq!(report.shapes[0].shape, "{racestatus: {raceAction: string}}");
+    assert_eq!(report.shapes[0].count, 1);
+}

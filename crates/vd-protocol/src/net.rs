@@ -6,6 +6,9 @@ use url::Url;
 
 use crate::error::ProtocolError;
 
+/// Default `WebSocket` endpoint path exposed by Velocidrone (`ws://<lan-ip>:60003/velocidrone`).
+pub const DEFAULT_WS_PATH: &str = "/velocidrone";
+
 /// Resolves the target `WebSocket` URL from an explicit override or auto-detected LAN IPv4.
 pub fn resolve_target_url(explicit_url: Option<&str>, port: u16) -> Result<Url, ProtocolError> {
     resolve_target_url_with(explicit_url, port, detect_outbound_lan_ipv4)
@@ -69,7 +72,7 @@ fn parse_explicit_ws_url(raw: &str) -> Result<Url, ProtocolError> {
 
 fn build_lan_ws_url(ip: Ipv4Addr, port: u16) -> Result<Url, ProtocolError> {
     let valid_ip = validate_lan_ipv4(ip)?;
-    let raw = format!("ws://{valid_ip}:{port}");
+    let raw = format!("ws://{valid_ip}:{port}{DEFAULT_WS_PATH}");
     Url::parse(&raw).map_err(|err| ProtocolError::InvalidWebSocketUrl {
         url: raw,
         reason: err.to_string(),

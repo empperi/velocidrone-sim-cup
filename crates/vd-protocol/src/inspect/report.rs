@@ -5,6 +5,8 @@ use std::fmt::Write as _;
 use std::io::BufRead;
 use std::path::Path;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use chrono::DateTime;
 use serde_json::Value;
 use vd_types::time::{ElapsedMicros, UnixMicros};
@@ -155,11 +157,25 @@ fn fold_valid_record(
             });
         }
         CaptureEvent::WsText { raw } => record_text_frame(&mut acc, record.elapsed_us, &raw),
-        CaptureEvent::WsBinary { .. } => record_binary_frame(&mut acc, record.elapsed_us),
+        CaptureEvent::WsBinary { base64 } => {
+            record_binary_frame(&mut acc, record.elapsed_us, &base64);
+        }
         CaptureEvent::SessionEnded { .. } => {}
     }
 
     acc
+}
+
+fn record_json_shape(acc: &mut InspectionAccumulator, value: &Value, raw: &str) {
+    acc.valid_json_frames = acc.valid_json_frames.saturating_add(1);
+    let shape = fingerprint_json_shape(value);
+    acc.shapes
+        .entry(shape)
+        .and_modify(|bucket| bucket.count = bucket.count.saturating_add(1))
+        .or_insert_with(|| ShapeBucket {
+            count: 1,
+            sample_pretty: serde_json::to_string_pretty(value).unwrap_or_else(|_| raw.to_owned()),
+        });
 }
 
 fn record_text_frame(acc: &mut InspectionAccumulator, elapsed: ElapsedMicros, raw: &str) {
@@ -167,27 +183,26 @@ fn record_text_frame(acc: &mut InspectionAccumulator, elapsed: ElapsedMicros, ra
     record_frame_timestamp(acc, elapsed);
 
     match serde_json::from_str::<Value>(raw) {
-        Ok(value) => {
-            acc.valid_json_frames = acc.valid_json_frames.saturating_add(1);
-            let shape = fingerprint_json_shape(&value);
-            acc.shapes
-                .entry(shape)
-                .and_modify(|bucket| bucket.count = bucket.count.saturating_add(1))
-                .or_insert_with(|| ShapeBucket {
-                    count: 1,
-                    sample_pretty: serde_json::to_string_pretty(&value)
-                        .unwrap_or_else(|_| raw.to_owned()),
-                });
-        }
+        Ok(value) => record_json_shape(acc, &value, raw),
         Err(_) => {
             acc.non_json_frames = acc.non_json_frames.saturating_add(1);
         }
     }
 }
 
-fn record_binary_frame(acc: &mut InspectionAccumulator, elapsed: ElapsedMicros) {
+fn record_binary_frame(acc: &mut InspectionAccumulator, elapsed: ElapsedMicros, encoded: &str) {
     acc.binary_frames = acc.binary_frames.saturating_add(1);
     record_frame_timestamp(acc, elapsed);
+
+    let Ok(bytes) = STANDARD.decode(encoded) else {
+        return;
+    };
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return;
+    };
+    if let Ok(value) = serde_json::from_str::<Value>(text) {
+        record_json_shape(acc, &value, text);
+    }
 }
 
 fn record_frame_timestamp(acc: &mut InspectionAccumulator, elapsed: ElapsedMicros) {
@@ -308,6 +323,11 @@ fn render_overview_section(out: &mut String, report: &InspectionReport) {
         out,
         "- **Binary Frames (`ws_binary`):** {}",
         report.binary_frames
+    );
+    let _ = writeln!(
+        out,
+        "- **Valid JSON Payloads (text + binary):** {}",
+        report.valid_json_frames
     );
     let _ = writeln!(
         out,

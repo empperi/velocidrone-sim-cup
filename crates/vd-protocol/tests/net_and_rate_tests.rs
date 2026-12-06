@@ -48,7 +48,7 @@ fn resolve_target_url_rejects_invalid_scheme_missing_host_and_malformed_urls() {
 fn resolve_target_url_uses_detected_lan_ip_and_rejects_unspecified_or_loopback() {
     let resolved =
         resolve_target_url_with(None, 60003, || Ok(Ipv4Addr::new(192, 168, 1, 50))).unwrap();
-    assert_eq!(resolved.as_str(), "ws://192.168.1.50:60003/");
+    assert_eq!(resolved.as_str(), "ws://192.168.1.50:60003/velocidrone");
 
     for unusable in [Ipv4Addr::UNSPECIFIED, Ipv4Addr::LOCALHOST] {
         let err = resolve_target_url_with(None, 60003, || Ok(unusable)).unwrap_err();

@@ -200,7 +200,10 @@ impl<C: Clock> SessionState<C> {
             .writer
             .write_event(CaptureEvent::from_bytes(bytes))
             .await?;
-        let preview = format!("<binary {} bytes>", bytes.len());
+        let preview = match std::str::from_utf8(bytes) {
+            Ok(text) => truncate_preview(text, DEFAULT_PREVIEW_CHARS),
+            Err(_) => format!("<binary {} bytes>", bytes.len()),
+        };
         self.finish_frame_capture(
             record.ts_unix_us,
             record.elapsed_us,
@@ -441,9 +444,26 @@ async fn dial_with_shutdown(
     tokio::select! {
         res = connect_async(target_url.as_str()) => match res {
             Ok((stream, _response)) => DialOutcome::Connected(Box::new(stream)),
-            Err(err) => DialOutcome::Failed(err.to_string()),
+            Err(err) => DialOutcome::Failed(format_connect_error(&err)),
         },
         () = wait_for_shutdown(shutdown_rx) => DialOutcome::ShutdownRequested,
+    }
+}
+
+fn format_connect_error(err: &tokio_tungstenite::tungstenite::Error) -> String {
+    let tokio_tungstenite::tungstenite::Error::Http(resp) = err else {
+        return err.to_string();
+    };
+    let status = resp.status();
+    let body = resp
+        .body()
+        .as_deref()
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    match body {
+        Some(text) => format!("HTTP error: {status} ({text})"),
+        None => format!("HTTP error: {status}"),
     }
 }
 
