@@ -1,17 +1,36 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { cupDatasets, type CupDataset } from 'virtual:cup-data';
+import type { CupDataset } from 'virtual:cup-data';
+import { useCupData, type CupDataSourceStatus } from '../composables/useCupData';
 import type { CupPilotStanding, PilotRaceBreakdown } from '../cup-aggregator/aggregate';
-import { podiumRankClass } from '../viewHelpers';
+import { cupSourceBadge, podiumRankClass } from '../viewHelpers';
 
 const props = defineProps<{
   readonly dataset?: CupDataset | undefined;
 }>();
 
-const activeDataset = computed<CupDataset | null>(() => props.dataset ?? cupDatasets[0] ?? null);
+const cupData = useCupData();
+
+const availableDatasets = computed<readonly CupDataset[]>(() =>
+  props.dataset !== undefined ? [props.dataset] : cupData.datasets.value,
+);
+
+const activeDataset = computed<CupDataset | null>(
+  () => props.dataset ?? cupData.activeDataset.value,
+);
+
+const sourceStatus = computed<CupDataSourceStatus>(() =>
+  props.dataset !== undefined ? 'static' : cupData.status.value,
+);
+
+const sourceBadge = computed(() => cupSourceBadge(sourceStatus.value));
 
 function findPilotRace(pilot: CupPilotStanding, raceSlug: string): PilotRaceBreakdown | null {
   return pilot.raceResults.find((row) => row.raceSlug === raceSlug) ?? null;
+}
+
+function raceLinkPath(cupId: string, raceSlug: string): string {
+  return `/cups/${cupId}/races/${raceSlug}`;
 }
 </script>
 
@@ -23,7 +42,20 @@ function findPilotRace(pilot: CupPilotStanding, raceSlug: string): PilotRaceBrea
           <h1 class="page-title">{{ activeDataset.summary.config.title }}</h1>
           <div class="muted">Season Championship Classification</div>
         </div>
-        <span class="badge badge-live">Static Build</span>
+        <span class="badge" :class="sourceBadge.badgeClass">{{ sourceBadge.label }}</span>
+      </div>
+
+      <div v-if="availableDatasets.length > 1" class="cup-selector-row">
+        <button
+          v-for="item in availableDatasets"
+          :key="item.cupId"
+          type="button"
+          class="cup-pill"
+          :class="{ 'is-active': item.cupId === activeDataset.cupId }"
+          @click="cupData.selectCup(item.cupId)"
+        >
+          {{ item.summary.config.title }}
+        </button>
       </div>
 
       <div class="stat-strip">
@@ -52,7 +84,7 @@ function findPilotRace(pilot: CupPilotStanding, raceSlug: string): PilotRaceBrea
         <RouterLink
           v-for="race in activeDataset.summary.races"
           :key="race.raceSlug"
-          :to="`/races/${race.raceSlug}`"
+          :to="raceLinkPath(activeDataset.cupId, race.raceSlug)"
           class="race-pill"
         >
           <span>{{ race.result.event.title }}</span>
@@ -78,7 +110,7 @@ function findPilotRace(pilot: CupPilotStanding, raceSlug: string): PilotRaceBrea
                 :key="race.raceSlug"
                 class="num"
               >
-                <RouterLink :to="`/races/${race.raceSlug}`">
+                <RouterLink :to="raceLinkPath(activeDataset.cupId, race.raceSlug)">
                   {{ race.result.event.eventId }}
                 </RouterLink>
               </th>
@@ -128,8 +160,18 @@ function findPilotRace(pilot: CupPilotStanding, raceSlug: string): PilotRaceBrea
     </section>
   </div>
 
+  <section
+    v-else-if="sourceStatus === 'connecting'"
+    class="panel offline-card"
+    data-testid="cup-connecting"
+  >
+    <span class="badge" :class="sourceBadge.badgeClass">{{ sourceBadge.label }}</span>
+    <h1 class="page-title">Loading Cup Standings</h1>
+    <p class="muted">Connecting to Firebase Realtime Database…</p>
+  </section>
+
   <section v-else class="panel offline-card">
     <h1 class="page-title">No Cup Data Found</h1>
-    <p class="muted">Add a cup configuration under data/cups/ to generate static standings.</p>
+    <p class="muted">Add a cup configuration under data/cups/ or publish a cup to Firebase.</p>
   </section>
 </template>

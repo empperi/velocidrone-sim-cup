@@ -1,22 +1,34 @@
 #![allow(missing_docs, clippy::indexing_slicing)]
 
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Router;
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::{HeaderMap, StatusCode, header::AUTHORIZATION};
+use axum::routing::{patch, put};
 use futures_util::SinkExt;
+use serde_json::Value;
 use tempfile::tempdir;
 use tokio::net::TcpListener;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message;
 use vd_cli::{
-    ConnectionStatus, ResolvedReplayOptions, ResolvedResumeOptions, ResolvedRunOptions,
-    SessionOutputs, SessionSnapshot, run_live_session, run_replay_session, run_resume_session,
-    session_channel_pair,
+    ConnectionStatus, CupPublishTarget, ResolvedReplayOptions, ResolvedResumeOptions,
+    ResolvedRunOptions, SessionOutputs, SessionSnapshot, run_live_session, run_replay_session,
+    run_resume_session, session_channel_pair,
 };
-use vd_core::{DirectorCommand, EngineOutput, EventState, StateDiff};
-use vd_sinks::{FirebaseSinkUpdate, LiveStateSnapshot, LocalLiveHub, load_json_checkpoint};
+use vd_core::{
+    DirectorCommand, EngineOutput, EventState, StateDiff, apply_command, apply_protocol_event,
+};
+use vd_protocol::{CaptureReader, parse_capture_event};
+use vd_sinks::{
+    FirebaseRtdbConfig, FirebaseRtdbPublisher, FirebaseSinkUpdate, LiveStateSnapshot, LocalLiveHub,
+    load_json_checkpoint,
+};
 use vd_types::time::{Clock, FakeClock, SystemClock, UnixMicros};
 use vd_types::{
     DirectorAlert, EventConfig, EventPhase, EventResult, FinalsConfig, RaceTimeMs, TimeTrialMetric,
@@ -66,6 +78,10 @@ fn replay_options(
         checkpoint_path,
         export_path,
         local_ws_addr: loopback_ephemeral(),
+        firebase_url: None,
+        firebase_auth_env: "VD_FIREBASE_AUTH".to_owned(),
+        firebase_auth_token: None,
+        cup_id: None,
         headless: true,
     }
 }
@@ -315,6 +331,7 @@ async fn run_initial_live_capture_phase(
         firebase_url: None,
         firebase_auth_env: "VD_FIREBASE_AUTH".to_owned(),
         firebase_auth_token: None,
+        cup_id: None,
         headless: true,
     };
     let (mut handles, channels) = session_channel_pair(run_options.local_ws_addr, false, None);
@@ -362,6 +379,7 @@ async fn run_resumed_finals_phase(
         firebase_url: None,
         firebase_auth_env: "VD_FIREBASE_AUTH".to_owned(),
         firebase_auth_token: None,
+        cup_id: None,
         headless: true,
     };
     let (bound_tx, bound_rx) = oneshot::channel();
@@ -478,6 +496,7 @@ async fn session_outputs_routes_diffs_to_hub_firebase_checkpoint_and_export() ->
         checkpoint_path: checkpoint_path.clone(),
         export_path: export_path.clone(),
         firebase_tx: Some(fb_tx),
+        cup_target: None,
     };
 
     let t0 = UnixMicros::from_micros(1_700_000_000_000_000);
@@ -684,5 +703,325 @@ async fn replay_uses_capture_timestamps_for_non_zero_achieved_at_with_system_clo
 
     let _ = handles.shutdown_tx.send(true);
     let _final_state = session_task.await??;
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+struct MockRtdbCall {
+    method: String,
+    path: String,
+    ns: Option<String>,
+    auth: Option<String>,
+    body: Value,
+}
+
+#[derive(Clone, Default)]
+struct MockSessionRtdbState {
+    calls: Arc<Mutex<Vec<MockRtdbCall>>>,
+    fail_cup_put: Arc<Mutex<Option<(StatusCode, String)>>>,
+}
+
+fn extract_auth(headers: &HeaderMap, query: &HashMap<String, String>) -> Option<String> {
+    headers
+        .get(AUTHORIZATION)
+        .and_then(|val| val.to_str().ok())
+        .and_then(|text| text.strip_prefix("Bearer "))
+        .map(str::to_owned)
+        .or_else(|| query.get("auth").cloned())
+}
+
+async fn mock_live_patch(
+    State(state): State<MockSessionRtdbState>,
+    AxumPath(file): AxumPath<String>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    axum::Json(body): axum::Json<Value>,
+) -> (StatusCode, String) {
+    state.calls.lock().await.push(MockRtdbCall {
+        method: "PATCH".to_owned(),
+        path: format!("/live/{file}"),
+        ns: query.get("ns").cloned(),
+        auth: extract_auth(&headers, &query),
+        body,
+    });
+    (StatusCode::OK, "null".to_owned())
+}
+
+async fn mock_live_delete(
+    State(state): State<MockSessionRtdbState>,
+    AxumPath(file): AxumPath<String>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> (StatusCode, String) {
+    state.calls.lock().await.push(MockRtdbCall {
+        method: "DELETE".to_owned(),
+        path: format!("/live/{file}"),
+        ns: query.get("ns").cloned(),
+        auth: extract_auth(&headers, &query),
+        body: Value::Null,
+    });
+    (StatusCode::OK, "null".to_owned())
+}
+
+async fn mock_cup_race_put(
+    State(state): State<MockSessionRtdbState>,
+    AxumPath((cup_id, race_file)): AxumPath<(String, String)>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    axum::Json(body): axum::Json<Value>,
+) -> (StatusCode, String) {
+    if let Some((status, msg)) = state.fail_cup_put.lock().await.clone() {
+        return (status, msg);
+    }
+    state.calls.lock().await.push(MockRtdbCall {
+        method: "PUT".to_owned(),
+        path: format!("/cups/{cup_id}/races/{race_file}"),
+        ns: query.get("ns").cloned(),
+        auth: extract_auth(&headers, &query),
+        body,
+    });
+    (StatusCode::OK, "null".to_owned())
+}
+
+async fn spawn_mock_session_rtdb(
+    fail_cup_put: Option<(StatusCode, String)>,
+) -> anyhow::Result<(
+    SocketAddr,
+    MockSessionRtdbState,
+    watch::Sender<bool>,
+    tokio::task::JoinHandle<()>,
+)> {
+    let state = MockSessionRtdbState {
+        calls: Arc::new(Mutex::new(Vec::new())),
+        fail_cup_put: Arc::new(Mutex::new(fail_cup_put)),
+    };
+    let app = Router::new()
+        .route(
+            "/live/{file}",
+            patch(mock_live_patch).delete(mock_live_delete),
+        )
+        .route("/cups/{cup_id}/races/{race_file}", put(mock_cup_race_put))
+        .with_state(state.clone());
+    let listener = TcpListener::bind(loopback_ephemeral()).await?;
+    let addr = listener.local_addr()?;
+    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                let _ = shutdown_rx.wait_for(|stop| *stop).await;
+            })
+            .await;
+    });
+    Ok((addr, state, shutdown_tx, handle))
+}
+
+#[tokio::test]
+async fn session_outputs_publishes_cup_race_on_finalize_and_alerts_nonfatally_on_failure()
+-> anyhow::Result<()> {
+    let dir = tempdir()?;
+    let (bound, mock_state, rtdb_stop, rtdb_handle) = spawn_mock_session_rtdb(None).await?;
+    let fb_cfg =
+        FirebaseRtdbConfig::new(format!("http://{bound}?ns=demo"), Some("owner".to_owned()))?;
+    let publisher = FirebaseRtdbPublisher::new(fb_cfg)?;
+    let outputs = SessionOutputs {
+        hub: LocalLiveHub::new(16),
+        checkpoint_path: dir.path().join("cp.json"),
+        export_path: dir.path().join("event-result.json"),
+        firebase_tx: None,
+        cup_target: Some(CupPublishTarget {
+            publisher,
+            cup_id: "2026-demo".to_owned(),
+        }),
+    };
+    let t0 = UnixMicros::from_micros(1_700_000_000_000_000);
+    let state = EventState::new(sample_event_config(), t0);
+    let output = EngineOutput {
+        diffs: vec![StateDiff::EventFinalized(empty_event_result(t0))],
+        alerts: Vec::new(),
+    };
+    let alerts = outputs.dispatch_output(&state, output.clone()).await?;
+    assert!(alerts.is_empty());
+    assert!(outputs.export_path.exists());
+    let calls = mock_state.calls.lock().await.clone();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].method, "PUT");
+    assert_eq!(calls[0].path, "/cups/2026-demo/races/test-cup-round-1.json");
+    assert_eq!(calls[0].ns.as_deref(), Some("demo"));
+    assert_eq!(calls[0].auth.as_deref(), Some("owner"));
+
+    *mock_state.fail_cup_put.lock().await =
+        Some((StatusCode::INTERNAL_SERVER_ERROR, "rtdb down".to_owned()));
+    let export_second = dir.path().join("event-result-2.json");
+    let outputs_fail = SessionOutputs {
+        export_path: export_second.clone(),
+        ..outputs
+    };
+    let fail_alerts = outputs_fail.dispatch_output(&state, output).await?;
+    assert!(export_second.exists());
+    assert!(fail_alerts.iter().any(|alert| matches!(
+        alert,
+        DirectorAlert::SinkError { sink, message } if sink == "firebase-cup" && message.contains("500")
+    )));
+
+    let _ = rtdb_stop.send(true);
+    let _ = rtdb_handle.await;
+    Ok(())
+}
+
+fn write_single_pilot_capture(capture_path: &Path, t0: u64) -> anyhow::Result<()> {
+    let mut lines = vec![ws_record_line(
+        0,
+        t0,
+        0,
+        r#"{"session":{"playerName":"Alpha","sessionName":"TT","sceneryTitle":"Stadium","trackName":"Neon+Loop","raceLength":"3","RaceMode":"Single","quadType":"AUTO","quadSize":"5inch"}}"#,
+    )];
+    lines.extend(heat_record_lines(1, t0 + 1_000_000, t0, "Alpha", 101));
+    std::fs::write(capture_path, lines.join("\n"))?;
+    Ok(())
+}
+
+fn build_finals_ready_state(capture_path: &Path, t0: UnixMicros) -> anyhow::Result<EventState> {
+    let initial = EventState::new(sample_event_config(), t0);
+    let (mut state, _) = apply_command(initial, t0, DirectorCommand::StartTimeTrials)?;
+    let reader = CaptureReader::open_file(capture_path)?;
+    for item in reader {
+        if let vd_protocol::CaptureReadItem::Record(rec) = item?
+            && let Some(ev) = parse_capture_event(&rec.event)
+        {
+            (state, _) = apply_protocol_event(state, rec.ts_unix_us, &ev);
+        }
+    }
+    let (state, _) = apply_command(state, t0, DirectorCommand::CommitHeat)?;
+    let (state, _) = apply_command(state, t0, DirectorCommand::CloseTimeTrials)?;
+    let (state, _) = apply_command(state, t0, DirectorCommand::ConfirmBracket)?;
+    Ok(state)
+}
+
+async fn advance_replay_to_finalize(handles: &mut vd_cli::SessionHandles) -> anyhow::Result<()> {
+    wait_for_snapshot(
+        &mut handles.snapshot_rx,
+        |s| {
+            s.recent_logs.iter().any(|l| l.contains("EOF"))
+                && s.alerts
+                    .iter()
+                    .any(|a| matches!(a, DirectorAlert::HeatReadyToCommit { .. }))
+        },
+        "replay EOF with Finals heat ready",
+    )
+    .await?;
+    send_cmd_and_wait(
+        handles,
+        DirectorCommand::CommitHeat,
+        |s| s.state.finals.first().is_some_and(|n| n.completed),
+        "A-Final completed",
+    )
+    .await?;
+    send_cmd_and_wait(
+        handles,
+        DirectorCommand::FinalizeEvent,
+        |s| s.state.phase == EventPhase::EventCompleted,
+        "EventCompleted",
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn replay_with_firebase_url_and_cup_id_streams_live_and_publishes_cup_race()
+-> anyhow::Result<()> {
+    let dir = tempdir()?;
+    let (bound, mock_state, rtdb_stop, rtdb_handle) = spawn_mock_session_rtdb(None).await?;
+    let capture_path = dir.path().join("single_pilot.jsonl");
+    let t0 = 1_700_000_000_000_000_u64;
+    write_single_pilot_capture(&capture_path, t0)?;
+    let finals_state = build_finals_ready_state(&capture_path, UnixMicros::from_micros(t0))?;
+
+    let export_path = dir.path().join("final-export.json");
+    let mut options = replay_options(
+        capture_path,
+        dir.path().join("cp.json"),
+        Some(export_path.clone()),
+    );
+    options.firebase_url = Some(format!("http://{bound}?ns=demo-rtdb"));
+    options.firebase_auth_token = Some("owner".to_owned());
+    options.cup_id = Some("2026-demo".to_owned());
+
+    let clock = SharedClock(Arc::new(FakeClock::new(UnixMicros::from_micros(t0))));
+    let (mut handles, channels) = session_channel_pair(options.local_ws_addr, true, None);
+    let task = tokio::spawn(run_replay_session(
+        options,
+        clock,
+        Some(finals_state),
+        true,
+        channels,
+    ));
+    advance_replay_to_finalize(&mut handles).await?;
+
+    let _ = handles.shutdown_tx.send(true);
+    assert_eq!(task.await??.phase, EventPhase::EventCompleted);
+    assert!(export_path.exists());
+
+    let calls = mock_state.calls.lock().await.clone();
+    assert!(calls.iter().any(|c| {
+        c.method == "PATCH"
+            && c.path == "/live/meta.json"
+            && c.ns.as_deref() == Some("demo-rtdb")
+            && c.auth.as_deref() == Some("owner")
+    }));
+    assert!(calls.iter().any(|c| {
+        c.method == "PUT"
+            && c.path == "/cups/2026-demo/races/test-cup-round-1.json"
+            && c.ns.as_deref() == Some("demo-rtdb")
+            && c.body["event"]["eventId"] == "test-cup-round-1"
+    }));
+
+    let _ = rtdb_stop.send(true);
+    let _ = rtdb_handle.await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn replay_rejects_invalid_cup_id_on_startup_when_firebase_configured() -> anyhow::Result<()> {
+    let dir = tempdir()?;
+    let mut options = replay_options(
+        PathBuf::from(MULTIPLAYER_HOST_FIXTURE),
+        dir.path().join("cp.json"),
+        None,
+    );
+    options.firebase_url = Some("http://127.0.0.1:9005?ns=demo".to_owned());
+    options.cup_id = Some("bad/slug".to_owned());
+    let clock = FakeClock::new(UnixMicros::from_micros(1_700_000_000_000_000));
+    let (_handles, channels) = session_channel_pair(options.local_ws_addr, true, None);
+    let res = run_replay_session(options, clock, None, false, channels).await;
+    assert!(res.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn replay_warns_immediately_on_startup_when_firebase_auth_missing() -> anyhow::Result<()> {
+    let dir = tempdir()?;
+    let (bound, _mock_state, rtdb_stop, rtdb_handle) = spawn_mock_session_rtdb(None).await?;
+    let mut options = replay_options(
+        PathBuf::from(MULTIPLAYER_HOST_FIXTURE),
+        dir.path().join("cp.json"),
+        None,
+    );
+    options.firebase_url = Some(format!("http://{bound}?ns=demo"));
+    options.firebase_auth_token = None;
+    let clock = FakeClock::new(UnixMicros::from_micros(1_700_000_000_000_000));
+    let (handles, channels) = session_channel_pair(options.local_ws_addr, true, None);
+    let task = tokio::spawn(run_replay_session(options, clock, None, false, channels));
+    let res = task.await??;
+    assert_eq!(res.phase, EventPhase::TimeTrials);
+    let snap = handles.snapshot_rx.borrow().clone();
+    assert!(snap.alerts.iter().any(|alert| {
+        matches!(
+            alert,
+            vd_types::DirectorAlert::SinkError { sink, message }
+                if sink == "firebase-auth" && message.contains("VD_FIREBASE_AUTH")
+        )
+    }));
+    let _ = rtdb_stop.send(true);
+    let _ = rtdb_handle.await;
     Ok(())
 }

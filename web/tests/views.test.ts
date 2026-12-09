@@ -1,6 +1,9 @@
-import { mount } from '@vue/test-utils';
+import { mount, type VueWrapper } from '@vue/test-utils';
+import { defineComponent, h, type Component } from 'vue';
 import { describe, expect, it, vi } from 'vitest';
 import { FakeRaceFeedAdapter } from '../src/adapters/fakeAdapter';
+import type { CupFeedAdapter, CupFeedCallbacks, LoadedCupDataset } from '../src/adapters/firebaseCupAdapter';
+import { provideCupData, type CreateCupDataStoreOptions } from '../src/composables/useCupData';
 import { computeCupStandings, type RaceArchiveEntry } from '../src/cup-aggregator/aggregate';
 import type { CupConfig } from '../src/generated/CupConfig';
 import type { EventResult } from '../src/generated/EventResult';
@@ -140,6 +143,39 @@ const ROUTER_STUB = {
   },
 };
 
+class FakeCupFeedAdapter implements CupFeedAdapter {
+  private callbacks: CupFeedCallbacks | null = null;
+
+  public subscribe(callbacks: CupFeedCallbacks): () => void {
+    this.callbacks = callbacks;
+    return (): void => {
+      this.callbacks = null;
+    };
+  }
+
+  public emitConnectionChange(connected: boolean): void {
+    this.callbacks?.onConnectionChange(connected);
+  }
+
+  public emitDatasets(datasets: readonly LoadedCupDataset[]): void {
+    this.callbacks?.onDatasets(datasets);
+  }
+}
+
+function mountWithCupProvider(
+  childComponent: Component,
+  childProps: Record<string, unknown>,
+  cupOptions: CreateCupDataStoreOptions,
+): VueWrapper {
+  const ProviderHarness = defineComponent({
+    setup() {
+      provideCupData(cupOptions);
+      return () => h(childComponent, childProps);
+    },
+  });
+  return mount(ProviderHarness, ROUTER_STUB);
+}
+
 describe('CupStandingsView & RaceDetailView', () => {
   it('renders season standings with dropped-score indicators and race links', () => {
     const summary = computeCupStandings(TEST_CONFIG, [RACE_ONE, RACE_TWO]);
@@ -154,7 +190,110 @@ describe('CupStandingsView & RaceDetailView', () => {
     expect(wrapper.text()).toContain('ApexDrone');
     expect(wrapper.text()).toContain('VortexFPV');
     expect(wrapper.text()).toContain('(drop)');
-    expect(wrapper.find('a[href="/races/01-opener"]').exists()).toBe(true);
+    expect(wrapper.find('a[href="/cups/2026-test/races/01-opener"]').exists()).toBe(true);
+  });
+
+  it('renders multi-cup selector pills, Firebase Live/Fallback badges, and cup-scoped race routes', async () => {
+    const secondConfig: CupConfig = {
+      ...TEST_CONFIG,
+      cupId: '2027-spring',
+      title: '2027 Spring Cup',
+    };
+    const cupA: LoadedCupDataset = {
+      cupId: TEST_CONFIG.cupId,
+      summary: computeCupStandings(TEST_CONFIG, [RACE_ONE]),
+    };
+    const cupB: LoadedCupDataset = {
+      cupId: secondConfig.cupId,
+      summary: computeCupStandings(secondConfig, [RACE_TWO]),
+    };
+
+    const fakeCupAdapter = new FakeCupFeedAdapter();
+
+    const wrapper = mountWithCupProvider(
+      CupStandingsView,
+      {},
+      {
+        search: '',
+        envRtdbUrl: 'http://127.0.0.1:9005?ns=demo',
+        staticDatasets: [cupA],
+        createFirebaseAdapter: () => fakeCupAdapter,
+      },
+    );
+    expect(wrapper.text()).toContain('Connecting…');
+
+    fakeCupAdapter.emitConnectionChange(true);
+    fakeCupAdapter.emitDatasets([cupA, cupB]);
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.text()).toContain('Firebase Live');
+    const pills = wrapper.findAll('.cup-pill');
+    expect(pills).toHaveLength(2);
+    expect(pills[0]?.classes()).toContain('is-active');
+    expect(wrapper.find('a[href="/cups/2026-test/races/01-opener"]').exists()).toBe(true);
+
+    await pills[1]?.trigger('click');
+    expect(pills[1]?.classes()).toContain('is-active');
+    expect(wrapper.find('a[href="/cups/2027-spring/races/02-gp"]').exists()).toBe(true);
+
+    const fallbackAdapter = new FakeCupFeedAdapter();
+    const fallbackWrapper = mountWithCupProvider(
+      CupStandingsView,
+      {},
+      {
+        search: '',
+        envRtdbUrl: 'http://127.0.0.1:9005?ns=demo',
+        staticDatasets: [cupA],
+        createFirebaseAdapter: () => fallbackAdapter,
+      },
+    );
+    fallbackAdapter.emitConnectionChange(false);
+    await fallbackWrapper.vm.$nextTick();
+    expect(fallbackWrapper.text()).toContain('Static Fallback');
+    expect(fallbackWrapper.text()).toContain('2026 Test Cup');
+  });
+
+  it('renders RaceDetailView by (cupId, raceSlug) and legacy (raceSlug)', async () => {
+    const sharedSlugRaceInCupB: RaceArchiveEntry = {
+      raceSlug: '01-opener',
+      result: {
+        ...RACE_ONE.result,
+        event: {
+          ...RACE_ONE.result.event,
+          title: 'Cup B Opener Special',
+          trackName: 'Cup B Track',
+        },
+      },
+    };
+    const cupA: LoadedCupDataset = {
+      cupId: 'cup-a',
+      summary: computeCupStandings({ ...TEST_CONFIG, cupId: 'cup-a' }, [RACE_ONE]),
+    };
+    const cupB: LoadedCupDataset = {
+      cupId: 'cup-b',
+      summary: computeCupStandings({ ...TEST_CONFIG, cupId: 'cup-b' }, [sharedSlugRaceInCupB]),
+    };
+
+    const cupBWrapper = mountWithCupProvider(
+      RaceDetailView,
+      { cupId: 'cup-b', raceSlug: '01-opener' },
+      {
+        search: '?source=static',
+        staticDatasets: [cupA, cupB],
+      },
+    );
+    expect(cupBWrapper.text()).toContain('Cup B Opener Special');
+    expect(cupBWrapper.text()).toContain('Cup B Track');
+
+    const legacyWrapper = mountWithCupProvider(
+      RaceDetailView,
+      { raceSlug: '01-opener' },
+      {
+        search: '?source=static',
+        staticDatasets: [cupA, cupB],
+      },
+    );
+    expect(legacyWrapper.text()).toContain('Round 1 — Arena Opener');
   });
 
   it('renders RaceDetailView overall classification, Time Trials, and Finals bracket', () => {

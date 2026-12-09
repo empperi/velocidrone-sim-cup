@@ -1,4 +1,18 @@
 <script setup lang="ts">
+import { provideDefaultRtdbUrl } from './adapters/firebaseHostingConfig';
+import { provideCupData } from './composables/useCupData';
+
+const props = defineProps<{
+  readonly defaultRtdbUrl?: string | undefined;
+}>();
+
+const resolvedRtdbUrl = props.defaultRtdbUrl ?? import.meta.env.VITE_FIREBASE_RTDB_URL;
+provideDefaultRtdbUrl(resolvedRtdbUrl);
+
+provideCupData({
+  search: typeof window !== 'undefined' ? window.location.search : '',
+  envRtdbUrl: resolvedRtdbUrl,
+});
 </script>
 
 <template>

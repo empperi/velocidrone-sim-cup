@@ -35,6 +35,8 @@ pub enum Commands {
     Replay(ReplayArgs),
     /// Resume an interrupted event from a `session_checkpoint.json` file.
     Resume(ResumeArgs),
+    /// Manage season cup configurations and race results in Firebase RTDB.
+    Cup(CupArgs),
 }
 
 /// Arguments for the `vd-cli run` subcommand.
@@ -76,6 +78,9 @@ pub struct RunArgs {
     /// Optional Firebase RTDB base URL override.
     #[arg(long = "firebase-url")]
     pub firebase_url: Option<String>,
+    /// Optional cup season slug (`/cups/<cupId>`) for auto-publishing finalized race results.
+    #[arg(long = "cup-id")]
+    pub cup_id: Option<String>,
     /// Run without the interactive terminal UI.
     #[arg(long)]
     pub headless: bool,
@@ -113,6 +118,12 @@ pub struct ReplayArgs {
     /// Local `WebSocket` and HTTP snapshot server bind address override.
     #[arg(long = "local-ws")]
     pub local_ws: Option<String>,
+    /// Optional Firebase RTDB base URL override.
+    #[arg(long = "firebase-url")]
+    pub firebase_url: Option<String>,
+    /// Optional cup season slug (`/cups/<cupId>`) for auto-publishing finalized race results.
+    #[arg(long = "cup-id")]
+    pub cup_id: Option<String>,
     /// Run without the interactive terminal UI.
     #[arg(long)]
     pub headless: bool,
@@ -147,9 +158,73 @@ pub struct ResumeArgs {
     /// Optional Firebase RTDB base URL override.
     #[arg(long = "firebase-url")]
     pub firebase_url: Option<String>,
+    /// Optional cup season slug (`/cups/<cupId>`) for auto-publishing finalized race results.
+    #[arg(long = "cup-id")]
+    pub cup_id: Option<String>,
     /// Run without the interactive terminal UI.
     #[arg(long)]
     pub headless: bool,
+}
+
+/// Arguments for the `vd-cli cup` subcommand group.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct CupArgs {
+    /// Cup management operation to execute.
+    #[command(subcommand)]
+    pub command: CupCommand,
+}
+
+/// Nested subcommands under `vd-cli cup`.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum CupCommand {
+    /// Upload or replace a `cup-config.json` document at `/cups/<cupId>/config`.
+    UpsertConfig {
+        /// Path to the `cup-config.json` file.
+        file: PathBuf,
+        /// Optional Firebase RTDB base URL override.
+        #[arg(long = "firebase-url")]
+        firebase_url: Option<String>,
+        /// Optional TOML configuration file path (`vd-cli.toml`).
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// Publish an exported `EventResult` JSON file to `/cups/<cupId>/races/<raceSlug>`.
+    PublishRace {
+        /// Path to the exported `EventResult` JSON file.
+        file: PathBuf,
+        /// Target cup slug (`/cups/<cupId>`).
+        #[arg(long = "cup-id")]
+        cup_id: String,
+        /// Target race slug override (defaults to `event.eventId` from the JSON file).
+        #[arg(long = "race-slug")]
+        race_slug: Option<String>,
+        /// Optional Firebase RTDB base URL override.
+        #[arg(long = "firebase-url")]
+        firebase_url: Option<String>,
+        /// Optional TOML configuration file path (`vd-cli.toml`).
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// Seed all cups and races under `<CUPS_DIR>` into Firebase RTDB.
+    Seed {
+        /// Directory containing `<cupId>/cup-config.json` and `races/*.json`.
+        cups_dir: PathBuf,
+        /// Optional Firebase RTDB base URL override.
+        #[arg(long = "firebase-url")]
+        firebase_url: Option<String>,
+        /// Optional TOML configuration file path (`vd-cli.toml`).
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// List cups and races currently stored under `/cups` in Firebase RTDB.
+    List {
+        /// Optional Firebase RTDB base URL override.
+        #[arg(long = "firebase-url")]
+        firebase_url: Option<String>,
+        /// Optional TOML configuration file path (`vd-cli.toml`).
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
 }
 
 /// Arguments for the `vd-cli capture` subcommand.

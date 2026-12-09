@@ -663,9 +663,13 @@ fn render_alert_line(alert: &DirectorAlert) -> Line<'static> {
         }
     };
     Line::from(Span::styled(
-        text,
+        sanitize_tui_text(&text),
         Style::default().fg(color).add_modifier(Modifier::BOLD),
     ))
+}
+
+fn sanitize_tui_text(raw: &str) -> String {
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn render_logs_panel(frame: &mut Frame<'_>, area: Rect, recent_logs: &[String]) {
@@ -673,7 +677,7 @@ fn render_logs_panel(frame: &mut Frame<'_>, area: Rect, recent_logs: &[String]) 
     let lines: Vec<Line<'static>> = recent_logs
         .iter()
         .skip(skip_count)
-        .map(|entry| Line::from(entry.clone()))
+        .map(|entry| Line::from(sanitize_tui_text(entry)))
         .collect();
     let widget = Paragraph::new(lines)
         .block(

@@ -21,10 +21,10 @@ use vd_protocol::{
 use vd_sinks::{
     FirebaseRtdbConfig, FirebaseRtdbPublisher, FirebaseSinkUpdate, LocalLiveHub, SinkError,
     bind_local_live, load_json_checkpoint, run_firebase_publisher, serve_local_live,
-    write_event_result, write_json_atomic,
+    validate_rtdb_slug, write_event_result, write_json_atomic,
 };
 use vd_types::time::{Clock, UnixMicros};
-use vd_types::{DirectorAlert, EventConfig, EventPhase, VelocidroneEvent};
+use vd_types::{DirectorAlert, EventConfig, EventPhase, EventResult, VelocidroneEvent};
 
 use crate::cli::default_capture_path;
 use crate::config::{
@@ -135,6 +135,15 @@ pub fn session_channel_pair(
     (handles, channels)
 }
 
+/// Optional Firebase RTDB target for auto-publishing finalized race results under `/cups/<cupId>`.
+#[derive(Debug, Clone)]
+pub struct CupPublishTarget {
+    /// Configured Firebase RTDB REST client.
+    pub publisher: FirebaseRtdbPublisher,
+    /// Validated target cup slug (`/cups/<cupId>`).
+    pub cup_id: String,
+}
+
 /// Sinks dispatcher routing `vd-core` [`StateDiff`] updates to `LocalLiveHub`,
 /// atomic checkpoints, final [`vd_types::EventResult`] exports, and optional Firebase RTDB updates.
 #[derive(Debug, Clone)]
@@ -147,6 +156,8 @@ pub struct SessionOutputs {
     pub export_path: PathBuf,
     /// Optional bounded queue feeding `vd_sinks::run_firebase_publisher`.
     pub firebase_tx: Option<mpsc::Sender<FirebaseSinkUpdate>>,
+    /// Optional Firebase RTDB cup target for auto-publishing finalized results.
+    pub cup_target: Option<CupPublishTarget>,
 }
 
 impl SessionOutputs {
@@ -165,16 +176,20 @@ impl SessionOutputs {
         self.send_firebase(FirebaseSinkUpdate::ActiveHeat(active_heat));
     }
 
-    /// Dispatches all [`StateDiff`] values from an [`EngineOutput`] to configured sinks.
+    /// Dispatches all [`StateDiff`] values from an [`EngineOutput`] to configured sinks,
+    /// returning any non-fatal sink alerts (such as best-effort Firebase cup publish errors).
     pub async fn dispatch_output(
         &self,
         state: &EventState,
         output: EngineOutput,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Vec<DirectorAlert>> {
+        let mut sink_alerts = Vec::new();
         for diff in &output.diffs {
-            self.dispatch_single_diff(state, diff).await?;
+            if let Some(alert) = self.dispatch_single_diff(state, diff).await? {
+                sink_alerts.push(alert);
+            }
         }
-        Ok(())
+        Ok(sink_alerts)
     }
 
     /// Atomically persists `state` to [`Self::checkpoint_path`].
@@ -191,7 +206,7 @@ impl SessionOutputs {
         &self,
         state: &EventState,
         diff: &StateDiff,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Option<DirectorAlert>> {
         match diff {
             StateDiff::MetaUpdated => {
                 let meta = state.to_live_meta();
@@ -215,9 +230,31 @@ impl SessionOutputs {
                         self.export_path.display()
                     )
                 })?;
+                return Ok(self.publish_cup_race_best_effort(result).await);
             }
         }
-        Ok(())
+        Ok(None)
+    }
+
+    async fn publish_cup_race_best_effort(&self, result: &EventResult) -> Option<DirectorAlert> {
+        let target = self.cup_target.as_ref()?;
+        let Err(err) = target
+            .publisher
+            .put_cup_race(&target.cup_id, &result.event.event_id, result)
+            .await
+        else {
+            return None;
+        };
+        tracing::warn!(
+            cup_id = %target.cup_id,
+            event_id = %result.event.event_id,
+            error = %err,
+            "failed to publish finalized event result to Firebase cup subtree"
+        );
+        Some(DirectorAlert::SinkError {
+            sink: "firebase-cup".to_owned(),
+            message: err.to_string(),
+        })
     }
 
     fn send_firebase(&self, update: FirebaseSinkUpdate) {
@@ -305,13 +342,16 @@ impl SessionRunner {
     }
 
     async fn dispatch_output_resilient(&mut self, output: EngineOutput) {
-        if let Err(err) = self.outputs.dispatch_output(&self.state, output).await {
-            tracing::warn!(error = %err, "sink output failed");
-            self.push_log(format!("Sink output failed: {err}"));
-            self.push_single_alert(DirectorAlert::SinkError {
-                sink: "session_output".to_owned(),
-                message: err.to_string(),
-            });
+        match self.outputs.dispatch_output(&self.state, output).await {
+            Ok(nonfatal_alerts) => self.push_alerts(&nonfatal_alerts),
+            Err(err) => {
+                tracing::warn!(error = %err, "sink output failed");
+                self.push_log(format!("Sink output failed: {err}"));
+                self.push_single_alert(DirectorAlert::SinkError {
+                    sink: "session_output".to_owned(),
+                    message: err.to_string(),
+                });
+            }
         }
     }
 
@@ -450,7 +490,7 @@ impl SessionRunner {
 }
 
 /// Replays a `.jsonl` capture file through `vd-core` and `LocalLiveHub`, writing checkpoints on exit.
-pub async fn run_replay_session<C: Clock>(
+pub async fn run_replay_session<C: Clock + 'static>(
     options: ResolvedReplayOptions,
     clock: C,
     initial_state: Option<EventState>,
@@ -460,23 +500,18 @@ pub async fn run_replay_session<C: Clock>(
     let (records, truncated_line) = load_replay_records(&options.capture_path)?;
     let initial_ts = replay_initial_timestamp(&records, &clock);
     let state = initialize_event_state(initial_state, options.event_config.clone(), initial_ts)?;
-    let (ws_shutdown_tx, ws_shutdown_rx) = watch::channel(false);
-    let (hub, bound_addr, ws_handle) = start_local_ws_server(
-        options.local_ws_addr,
-        channels.bound_addr_tx,
-        ws_shutdown_rx,
-    )
-    .await?;
+    let (outputs, bound_addr, aux_shutdown_tx, ws_handle, fb_handle) =
+        setup_replay_sinks(&options, &state, Arc::new(clock), channels.bound_addr_tx).await?;
+    outputs.publish_initial(&state).await;
 
     let mut runner = build_replay_runner(
         state,
-        hub,
+        outputs,
         bound_addr,
         &options,
         channels.snapshot_tx,
         truncated_line,
-    )
-    .await;
+    );
     drive_replay_loop(
         &mut runner,
         ReplayStream::new(records, options.speed),
@@ -487,11 +522,59 @@ pub async fn run_replay_session<C: Clock>(
     )
     .await;
 
-    let _ = ws_shutdown_tx.send(true);
-    let _ = ws_handle.await;
-
+    stop_replay_sinks(aux_shutdown_tx, ws_handle, fb_handle).await;
     runner.write_final_checkpoint();
     Ok(runner.state)
+}
+
+type ReplaySinksSetup = (
+    SessionOutputs,
+    SocketAddr,
+    watch::Sender<bool>,
+    JoinHandle<Result<(), SinkError>>,
+    Option<JoinHandle<()>>,
+);
+
+async fn setup_replay_sinks(
+    options: &ResolvedReplayOptions,
+    state: &EventState,
+    clock: Arc<dyn Clock>,
+    bound_addr_tx: Option<oneshot::Sender<SocketAddr>>,
+) -> anyhow::Result<ReplaySinksSetup> {
+    let cup_target = build_cup_publish_target(
+        options.firebase_url.as_deref(),
+        options.firebase_auth_token.clone(),
+        options.cup_id.as_deref(),
+    )?;
+    let (aux_shutdown_tx, aux_shutdown_rx) = watch::channel(false);
+    let (firebase_tx, fb_handle) = spawn_firebase_if_configured(
+        options.firebase_url.as_deref(),
+        options.firebase_auth_token.clone(),
+        clock,
+        aux_shutdown_rx.clone(),
+    )?;
+    let (hub, bound_addr, ws_handle) =
+        start_local_ws_server(options.local_ws_addr, bound_addr_tx, aux_shutdown_rx).await?;
+    let outputs = SessionOutputs {
+        hub,
+        checkpoint_path: options.checkpoint_path.clone(),
+        export_path: resolve_export_path(options.export_path.clone(), state),
+        firebase_tx,
+        cup_target,
+    };
+    Ok((outputs, bound_addr, aux_shutdown_tx, ws_handle, fb_handle))
+}
+
+async fn stop_replay_sinks(
+    aux_shutdown_tx: watch::Sender<bool>,
+    ws_handle: JoinHandle<Result<(), SinkError>>,
+    fb_handle: Option<JoinHandle<()>>,
+) {
+    let _ = aux_shutdown_tx.send(true);
+    let _ = ws_handle.await;
+    if let Some(handle) = fb_handle {
+        let _ = handle.await;
+    }
 }
 
 fn replay_initial_timestamp(records: &[CaptureRecord], clock: &impl Clock) -> UnixMicros {
@@ -500,30 +583,22 @@ fn replay_initial_timestamp(records: &[CaptureRecord], clock: &impl Clock) -> Un
         .map_or_else(|| clock.now(), |record| record.ts_unix_us)
 }
 
-async fn build_replay_runner(
+fn build_replay_runner(
     state: EventState,
-    hub: LocalLiveHub,
+    outputs: SessionOutputs,
     bound_addr: SocketAddr,
     options: &ResolvedReplayOptions,
     snapshot_tx: watch::Sender<SessionSnapshot>,
     truncated_line: Option<usize>,
 ) -> SessionRunner {
-    let export_path = resolve_export_path(options.export_path.clone(), &state);
-    let outputs = SessionOutputs {
-        hub,
-        checkpoint_path: options.checkpoint_path.clone(),
-        export_path,
-        firebase_tx: None,
-    };
-    outputs.publish_initial(&state).await;
-
+    let firebase_enabled = outputs.firebase_tx.is_some();
     let mut runner = SessionRunner::new(
         state,
         outputs,
         snapshot_tx,
         ConnectionStatus::Replaying,
         bound_addr,
-        false,
+        firebase_enabled,
         options.headless,
     );
     log_replay_startup(
@@ -532,8 +607,31 @@ async fn build_replay_runner(
         options.speed,
         truncated_line,
     );
+    warn_missing_firebase_auth(
+        &mut runner,
+        options.firebase_url.as_deref(),
+        options.firebase_auth_token.as_deref(),
+        &options.firebase_auth_env,
+    );
     runner.publish_snapshot();
     runner
+}
+
+fn warn_missing_firebase_auth(
+    runner: &mut SessionRunner,
+    firebase_url: Option<&str>,
+    auth_token: Option<&str>,
+    auth_env: &str,
+) {
+    if firebase_url.is_none() || auth_token.is_some() {
+        return;
+    }
+    runner.push_single_alert(DirectorAlert::SinkError {
+        sink: "firebase-auth".to_owned(),
+        message: format!(
+            "Env var {auth_env} is not set; RTDB writes will return 401 (set {auth_env}=owner for local emulator)"
+        ),
+    });
 }
 
 /// Orchestrates a live Velocidrone tournament session (`WebSocket` capture + `vd-core` + sinks).
@@ -561,7 +659,7 @@ pub async fn run_live_session<C: Clock + Clone + 'static>(
     .await?;
     outputs.publish_initial(&state).await;
 
-    let runner = SessionRunner::new(
+    let mut runner = SessionRunner::new(
         state,
         outputs.clone(),
         channels.snapshot_tx,
@@ -570,6 +668,13 @@ pub async fn run_live_session<C: Clock + Clone + 'static>(
         outputs.firebase_tx.is_some(),
         options.headless,
     );
+    warn_missing_firebase_auth(
+        &mut runner,
+        options.firebase_url.as_deref(),
+        options.firebase_auth_token.as_deref(),
+        &options.firebase_auth_env,
+    );
+    runner.publish_snapshot();
     run_live_runner(
         runner,
         &clock,
@@ -588,6 +693,11 @@ async fn setup_live_sinks(
     clock: Arc<dyn Clock>,
     bound_addr_tx: Option<oneshot::Sender<SocketAddr>>,
 ) -> anyhow::Result<(SessionOutputs, SocketAddr, LiveTaskContext)> {
+    let cup_target = build_cup_publish_target(
+        options.firebase_url.as_deref(),
+        options.firebase_auth_token.clone(),
+        options.cup_id.as_deref(),
+    )?;
     let export_path = resolve_export_path(options.export_path.clone(), state);
     let (aux_shutdown_tx, aux_shutdown_rx) = watch::channel(false);
     let (hub, bound_addr, ws_handle) = start_local_ws_server(
@@ -607,6 +717,7 @@ async fn setup_live_sinks(
         checkpoint_path: options.checkpoint_path.clone(),
         export_path,
         firebase_tx,
+        cup_target,
     };
     let ctx = LiveTaskContext {
         target_url,
@@ -697,6 +808,7 @@ fn resume_to_run_options(
         firebase_url: options.firebase_url,
         firebase_auth_env: options.firebase_auth_env,
         firebase_auth_token: options.firebase_auth_token,
+        cup_id: options.cup_id,
         headless: options.headless,
     }
 }
@@ -802,6 +914,23 @@ type FirebaseSpawn = (
     Option<mpsc::Sender<FirebaseSinkUpdate>>,
     Option<JoinHandle<()>>,
 );
+
+fn build_cup_publish_target(
+    firebase_url: Option<&str>,
+    auth_token: Option<String>,
+    cup_id: Option<&str>,
+) -> anyhow::Result<Option<CupPublishTarget>> {
+    let (Some(url), Some(cup_id)) = (firebase_url, cup_id) else {
+        return Ok(None);
+    };
+    validate_rtdb_slug(cup_id)?;
+    let config = FirebaseRtdbConfig::new(url, auth_token)?;
+    let publisher = FirebaseRtdbPublisher::new(config)?;
+    Ok(Some(CupPublishTarget {
+        publisher,
+        cup_id: cup_id.to_owned(),
+    }))
+}
 
 fn spawn_firebase_if_configured(
     firebase_url: Option<&str>,

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import { useDefaultRtdbUrl } from '../adapters/firebaseHostingConfig';
 import type { RaceFeedAdapter } from '../adapters/types';
 import { formatRaceTimeMs } from '../clock';
 import ActiveHeatTable from '../components/ActiveHeatTable.vue';
@@ -36,7 +37,7 @@ const resolvedAdapter =
   selectLiveAdapter(
     window.location.search,
     window.location.hostname || '127.0.0.1',
-    import.meta.env.VITE_FIREBASE_RTDB_URL,
+    useDefaultRtdbUrl(),
   );
 
 const { status, meta, bracket, activeHeat } = useLiveRaceFeed(resolvedAdapter);

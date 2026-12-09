@@ -1,4 +1,7 @@
+import type { LoadedCupDataset } from './adapters/firebaseCupAdapter';
 import { formatRaceTimeMs } from './clock';
+import type { CupDataSourceStatus } from './composables/useCupData';
+import type { RaceArchiveEntry } from './cup-aggregator/aggregate';
 import type { ActivePilotProgress } from './generated/ActivePilotProgress';
 import type { EventPhase } from './generated/EventPhase';
 import type { FinalBracketNode } from './generated/FinalBracketNode';
@@ -359,4 +362,44 @@ export function sortFinalStandings(
   standings: readonly FinalPilotStanding[],
 ): readonly FinalPilotStanding[] {
   return standings.toSorted((a, b) => a.rankInFinal - b.rankInFinal);
+}
+
+/**
+ * Visual badge label and CSS class for a {@link CupDataSourceStatus}.
+ */
+export interface CupSourceBadge {
+  readonly label: string;
+  readonly badgeClass: string;
+}
+
+/**
+ * Maps a {@link CupDataSourceStatus} into its display badge label and CSS class.
+ */
+export function cupSourceBadge(status: CupDataSourceStatus): CupSourceBadge {
+  switch (status) {
+    case 'firebase':
+      return { label: 'Firebase Live', badgeClass: 'badge-live' };
+    case 'connecting':
+      return { label: 'Connecting…', badgeClass: 'badge-active' };
+    case 'fallback':
+      return { label: 'Static Fallback', badgeClass: 'badge-amber' };
+    case 'static':
+      return { label: 'Static Build', badgeClass: 'badge-live' };
+  }
+}
+
+/**
+ * Finds a {@link RaceArchiveEntry} by `raceSlug`, scoping to `cupId` when provided.
+ */
+export function resolveCupRaceEntry(
+  datasets: readonly LoadedCupDataset[],
+  raceSlug: string,
+  cupId?: string,
+): RaceArchiveEntry | null {
+  if (cupId !== undefined) {
+    const cup = datasets.find((dataset) => dataset.cupId === cupId);
+    return cup?.summary.races.find((entry) => entry.raceSlug === raceSlug) ?? null;
+  }
+  const allRaces = datasets.flatMap((dataset) => dataset.summary.races);
+  return allRaces.find((entry) => entry.raceSlug === raceSlug) ?? null;
 }

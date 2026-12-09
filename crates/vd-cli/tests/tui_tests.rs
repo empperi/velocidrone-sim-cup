@@ -970,3 +970,54 @@ fn render_tui_narrow_bracket_preview_footer_shows_heats_hotkey() -> anyhow::Resu
     assert!(rendered.contains("Heats (1..5)"));
     Ok(())
 }
+
+fn completed_four_pilot_state() -> anyhow::Result<EventState> {
+    let tt_state = state_in_time_trials_with_pilots(4)?;
+    let (preview, _) = apply_command(
+        tt_state,
+        UnixMicros::from_micros(4_000_000),
+        DirectorCommand::CloseTimeTrials,
+    )?;
+    let (mut completed, _) = apply_command(
+        preview,
+        UnixMicros::from_micros(5_000_000),
+        DirectorCommand::ConfirmBracket,
+    )?;
+    completed.phase = EventPhase::EventCompleted;
+    Ok(completed)
+}
+
+#[test]
+fn render_tui_sanitizes_multiline_sink_errors_without_bleeding_across_panes() -> anyhow::Result<()>
+{
+    let snapshot = SessionSnapshot {
+        state: completed_four_pilot_state()?,
+        connection: ConnectionStatus::Connected("127.0.0.1:60003".to_owned()),
+        alerts: vec![DirectorAlert::SinkError {
+            sink: "firebase-cup".to_owned(),
+            message: "HTTP request returned status 401: {\n  \"error\" : \"Permission denied\"\n}"
+                .to_owned(),
+        }],
+        recent_logs: vec!["Alert: multiline\n  \"error\" : \"Permission denied\"\n}".to_owned()],
+        local_ws_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9000),
+        firebase_enabled: true,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(120, 32))?;
+    terminal.draw(|frame| {
+        render_tui(
+            frame,
+            &TuiRenderModel {
+                snapshot: &snapshot,
+                ui: &TuiUiState::default(),
+            },
+        );
+    })?;
+    let buffer = terminal.backend().buffer();
+    assert!(!buffer.content().iter().any(|c| c.symbol().contains('\n')));
+    assert!(!buffer.content().iter().any(|c| c.symbol().contains('\r')));
+    let rendered = assert_bounded_frame(buffer, 120, 32);
+    assert!(rendered.contains("Final Standings"));
+    assert!(rendered.contains("SINK ERROR (firebase-cup)"));
+    assert!(rendered.contains("Permission denied"));
+    Ok(())
+}

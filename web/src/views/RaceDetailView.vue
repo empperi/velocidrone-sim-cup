@@ -1,19 +1,29 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { cupDatasets } from 'virtual:cup-data';
 import FinalsBracketGrid from '../components/FinalsBracketGrid.vue';
 import TimeTrialTable from '../components/TimeTrialTable.vue';
+import { useCupData } from '../composables/useCupData';
 import type { RaceArchiveEntry } from '../cup-aggregator/aggregate';
-import { formatFinalLabel, pilotRowKey, podiumRankClass } from '../viewHelpers';
+import {
+  formatFinalLabel,
+  pilotRowKey,
+  podiumRankClass,
+  resolveCupRaceEntry,
+} from '../viewHelpers';
 
 const props = defineProps<{
   readonly raceSlug: string;
+  readonly cupId?: string | undefined;
   readonly races?: readonly RaceArchiveEntry[] | undefined;
 }>();
 
+const cupData = useCupData();
+
 const raceEntry = computed<RaceArchiveEntry | null>(() => {
-  const pool = props.races ?? cupDatasets.flatMap((dataset) => dataset.summary.races);
-  return pool.find((entry) => entry.raceSlug === props.raceSlug) ?? null;
+  if (props.races !== undefined) {
+    return props.races.find((entry) => entry.raceSlug === props.raceSlug) ?? null;
+  }
+  return resolveCupRaceEntry(cupData.datasets.value, props.raceSlug, props.cupId);
 });
 </script>
 

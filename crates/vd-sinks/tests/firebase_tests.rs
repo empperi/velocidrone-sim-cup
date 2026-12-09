@@ -1,30 +1,34 @@
 #![allow(missing_docs, clippy::indexing_slicing)]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
-use axum::routing::patch;
+use axum::http::{HeaderMap, StatusCode, header::AUTHORIZATION};
+use axum::routing::{get, patch, put};
 use serde_json::Value;
 use tokio::sync::{Mutex, mpsc, watch};
 use vd_sinks::{
     DEFAULT_MIN_ACTIVE_HEAT_INTERVAL, FirebaseRtdbConfig, FirebaseRtdbPublisher,
-    FirebaseSinkUpdate, PendingPatches, RtdbSubtree, SinkError, plan_rtdb_flush,
-    retry_backoff_delay, run_firebase_publisher,
+    FirebaseSinkUpdate, PendingPatches, RtdbCupRecord, RtdbSubtree, SinkError,
+    build_cup_config_url, build_cup_race_url, build_cups_root_url, build_rtdb_path_url,
+    build_subtree_url, plan_rtdb_flush, retry_backoff_delay, run_firebase_publisher,
+    validate_rtdb_slug,
 };
 use vd_types::{
-    ActivePilotProgress, Clock, EventPhase, FakeClock, LiveActiveHeat, LiveBracketState,
-    LiveEventMeta, PilotUid, RaceTimeMs, UnixMicros,
+    ActivePilotProgress, Clock, CupConfig, EventConfig, EventPhase, EventResult, FakeClock,
+    FinalsConfig, LiveActiveHeat, LiveBracketState, LiveEventMeta, PilotUid, RaceTimeMs,
+    UnixMicros,
 };
 
 #[derive(Debug, Clone, PartialEq)]
 struct RecordedPatch {
     method: String,
     path: String,
+    ns: Option<String>,
     auth: Option<String>,
     body: Value,
 }
@@ -33,11 +37,22 @@ struct RecordedPatch {
 struct MockRtdbState {
     patches: Arc<Mutex<Vec<RecordedPatch>>>,
     fail_status: Arc<Mutex<Option<(StatusCode, String)>>>,
+    cups_response: Arc<Mutex<Value>>,
+}
+
+fn extract_auth(headers: &HeaderMap, query: &HashMap<String, String>) -> Option<String> {
+    headers
+        .get(AUTHORIZATION)
+        .and_then(|val| val.to_str().ok())
+        .and_then(|text| text.strip_prefix("Bearer "))
+        .map(str::to_owned)
+        .or_else(|| query.get("auth").cloned())
 }
 
 async fn handle_mock_patch(
     State(state): State<MockRtdbState>,
     Path(file): Path<String>,
+    headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
     axum::Json(body): axum::Json<Value>,
 ) -> (StatusCode, String) {
@@ -47,7 +62,8 @@ async fn handle_mock_patch(
     state.patches.lock().await.push(RecordedPatch {
         method: "PATCH".to_owned(),
         path: format!("/live/{file}"),
-        auth: query.get("auth").cloned(),
+        ns: query.get("ns").cloned(),
+        auth: extract_auth(&headers, &query),
         body,
     });
     (StatusCode::OK, "null".to_owned())
@@ -56,6 +72,7 @@ async fn handle_mock_patch(
 async fn handle_mock_delete(
     State(state): State<MockRtdbState>,
     Path(file): Path<String>,
+    headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> (StatusCode, String) {
     if let Some((status, msg)) = state.fail_status.lock().await.clone() {
@@ -64,10 +81,100 @@ async fn handle_mock_delete(
     state.patches.lock().await.push(RecordedPatch {
         method: "DELETE".to_owned(),
         path: format!("/live/{file}"),
-        auth: query.get("auth").cloned(),
+        ns: query.get("ns").cloned(),
+        auth: extract_auth(&headers, &query),
         body: Value::Null,
     });
     (StatusCode::OK, "null".to_owned())
+}
+
+async fn handle_mock_put_cup_config(
+    State(state): State<MockRtdbState>,
+    Path((cup_id, file)): Path<(String, String)>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    axum::Json(body): axum::Json<Value>,
+) -> (StatusCode, String) {
+    if let Some((status, msg)) = state.fail_status.lock().await.clone() {
+        return (status, msg);
+    }
+    let path = format!("/cups/{cup_id}/{file}");
+    state.patches.lock().await.push(RecordedPatch {
+        method: "PUT".to_owned(),
+        path,
+        ns: query.get("ns").cloned(),
+        auth: extract_auth(&headers, &query),
+        body: body.clone(),
+    });
+    if file == "config.json" {
+        let mut cups = state.cups_response.lock().await;
+        if cups.is_null() {
+            *cups = serde_json::json!({});
+        }
+        if let Some(root) = cups.as_object_mut() {
+            let entry = root.entry(cup_id).or_insert_with(|| serde_json::json!({}));
+            if let Some(obj) = entry.as_object_mut() {
+                obj.insert("config".to_owned(), body);
+            }
+        }
+    }
+    (StatusCode::OK, "null".to_owned())
+}
+
+async fn handle_mock_put_cup_race(
+    State(state): State<MockRtdbState>,
+    Path((cup_id, race_file)): Path<(String, String)>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    axum::Json(body): axum::Json<Value>,
+) -> (StatusCode, String) {
+    if let Some((status, msg)) = state.fail_status.lock().await.clone() {
+        return (status, msg);
+    }
+    let path = format!("/cups/{cup_id}/races/{race_file}");
+    state.patches.lock().await.push(RecordedPatch {
+        method: "PUT".to_owned(),
+        path,
+        ns: query.get("ns").cloned(),
+        auth: extract_auth(&headers, &query),
+        body: body.clone(),
+    });
+    let race_slug = race_file.strip_suffix(".json").unwrap_or(&race_file);
+    let mut cups = state.cups_response.lock().await;
+    if cups.is_null() {
+        *cups = serde_json::json!({});
+    }
+    if let Some(root) = cups.as_object_mut() {
+        let cup_entry = root.entry(cup_id).or_insert_with(|| serde_json::json!({}));
+        if let Some(cup_obj) = cup_entry.as_object_mut() {
+            let races_entry = cup_obj
+                .entry("races".to_owned())
+                .or_insert_with(|| serde_json::json!({}));
+            if let Some(races_obj) = races_entry.as_object_mut() {
+                races_obj.insert(race_slug.to_owned(), body);
+            }
+        }
+    }
+    (StatusCode::OK, "null".to_owned())
+}
+
+async fn handle_mock_get_cups(
+    State(state): State<MockRtdbState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> (StatusCode, String) {
+    if let Some((status, msg)) = state.fail_status.lock().await.clone() {
+        return (status, msg);
+    }
+    let body = state.cups_response.lock().await.clone();
+    state.patches.lock().await.push(RecordedPatch {
+        method: "GET".to_owned(),
+        path: "/cups.json".to_owned(),
+        ns: query.get("ns").cloned(),
+        auth: extract_auth(&headers, &query),
+        body: Value::Null,
+    });
+    (StatusCode::OK, body.to_string())
 }
 
 async fn spawn_mock_rtdb(
@@ -84,11 +191,18 @@ async fn spawn_mock_rtdb(
     let state = MockRtdbState {
         patches: Arc::new(Mutex::new(Vec::new())),
         fail_status: Arc::new(Mutex::new(fail_status)),
+        cups_response: Arc::new(Mutex::new(Value::Null)),
     };
     let app = Router::new()
         .route(
             "/live/{file}",
             patch(handle_mock_patch).delete(handle_mock_delete),
+        )
+        .route("/cups.json", get(handle_mock_get_cups))
+        .route("/cups/{cup_id}/{file}", put(handle_mock_put_cup_config))
+        .route(
+            "/cups/{cup_id}/races/{race_file}",
+            put(handle_mock_put_cup_race),
         )
         .with_state(state.clone());
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
@@ -527,4 +641,299 @@ async fn background_publisher_retries_failed_meta_and_bracket_until_server_recov
 
     server_shutdown.send(true).unwrap();
     server_handle.await.unwrap();
+}
+
+fn sample_cup_config(cup_id: &str) -> CupConfig {
+    CupConfig {
+        cup_id: cup_id.to_owned(),
+        title: "2026 Demo Cup".to_owned(),
+        points_by_overall_rank: vec![25, 20, 16],
+        participation_points: 2,
+        drop_worst_n_races: 1,
+        time_trial_first_bonus: 1,
+    }
+}
+
+fn sample_event_result(event_id: &str, now: UnixMicros) -> EventResult {
+    EventResult {
+        schema_version: 1,
+        event: EventConfig {
+            event_id: event_id.to_owned(),
+            title: "Opener".to_owned(),
+            track_name: "Stadium".to_owned(),
+            finals: FinalsConfig::default(),
+        },
+        completed_at: now,
+        time_trials: vec![],
+        finals: vec![],
+        overall_standings: vec![],
+    }
+}
+
+#[test]
+fn build_rtdb_path_url_preserves_emulator_ns_query_and_avoids_double_slashes() {
+    assert_eq!(
+        build_rtdb_path_url("https://demo-cup.firebaseio.com/", "/live/meta.json").unwrap(),
+        "https://demo-cup.firebaseio.com/live/meta.json"
+    );
+    assert_eq!(
+        build_rtdb_path_url("https://demo-cup.firebaseio.com", "cups.json").unwrap(),
+        "https://demo-cup.firebaseio.com/cups.json"
+    );
+    assert_eq!(
+        build_rtdb_path_url(
+            "http://127.0.0.1:9005?ns=demo-velocidrone-sim-cup-default-rtdb",
+            "/live/meta.json",
+        )
+        .unwrap(),
+        "http://127.0.0.1:9005/live/meta.json?ns=demo-velocidrone-sim-cup-default-rtdb"
+    );
+    assert_eq!(
+        build_rtdb_path_url("http://127.0.0.1:9005/?ns=demo&extra=1", "/cups.json").unwrap(),
+        "http://127.0.0.1:9005/cups.json?ns=demo&extra=1"
+    );
+    assert_eq!(
+        build_rtdb_path_url("http://127.0.0.1:9005/prefix/", "/cups.json").unwrap(),
+        "http://127.0.0.1:9005/prefix/cups.json"
+    );
+
+    for bad in [
+        "",
+        "ftp://example.com",
+        "https://",
+        "http://bad url",
+        "http://127.0.0.1:9005/with space",
+    ] {
+        assert!(matches!(
+            build_rtdb_path_url(bad, "/cups.json"),
+            Err(SinkError::InvalidConfig(_))
+        ));
+    }
+}
+
+#[test]
+fn validate_rtdb_slug_accepts_valid_and_rejects_invalid_slugs() {
+    let max_len = "a".repeat(64);
+    for ok in ["a", "2026-demo", "cup_01", "A-Z_09", max_len.as_str()] {
+        assert!(validate_rtdb_slug(ok).is_ok(), "expected valid slug: {ok}");
+    }
+
+    let over_max = "a".repeat(65);
+    for bad in [
+        "",
+        over_max.as_str(),
+        "has space",
+        "a/b",
+        "a.b",
+        "a?b",
+        "a#b",
+        "café",
+    ] {
+        assert!(
+            matches!(validate_rtdb_slug(bad), Err(SinkError::InvalidConfig(_))),
+            "expected invalid slug: {bad}"
+        );
+    }
+}
+
+#[test]
+fn cup_and_subtree_url_helpers_preserve_ns_and_reject_bad_slugs() {
+    let base = "http://127.0.0.1:9005?ns=demo-velocidrone-sim-cup-default-rtdb";
+    assert_eq!(
+        build_subtree_url(base, RtdbSubtree::ActiveHeat).unwrap(),
+        "http://127.0.0.1:9005/live/active_heat.json?ns=demo-velocidrone-sim-cup-default-rtdb"
+    );
+    assert_eq!(
+        build_cup_config_url(base, "2026-demo").unwrap(),
+        "http://127.0.0.1:9005/cups/2026-demo/config.json?ns=demo-velocidrone-sim-cup-default-rtdb"
+    );
+    assert_eq!(
+        build_cup_race_url(base, "2026-demo", "01-opener").unwrap(),
+        "http://127.0.0.1:9005/cups/2026-demo/races/01-opener.json?ns=demo-velocidrone-sim-cup-default-rtdb"
+    );
+    assert_eq!(
+        build_cups_root_url(base).unwrap(),
+        "http://127.0.0.1:9005/cups.json?ns=demo-velocidrone-sim-cup-default-rtdb"
+    );
+
+    assert!(matches!(
+        build_cup_config_url(base, "../bad"),
+        Err(SinkError::InvalidConfig(_))
+    ));
+    assert!(matches!(
+        build_cup_race_url(base, "2026-demo", "race/1"),
+        Err(SinkError::InvalidConfig(_))
+    ));
+}
+
+#[tokio::test]
+async fn publisher_preserves_ns_and_auth_across_live_and_cup_put_get() {
+    let (bound, mock_state, shutdown_tx, handle) = spawn_mock_rtdb(None).await.unwrap();
+    let ns = "demo-velocidrone-sim-cup-default-rtdb";
+    let config =
+        FirebaseRtdbConfig::new(format!("http://{bound}?ns={ns}"), Some("owner".to_owned()))
+            .unwrap();
+    let publisher = FirebaseRtdbPublisher::new(config).unwrap();
+
+    let now = UnixMicros::from_micros(25_000_000);
+    publisher
+        .patch_subtree(RtdbSubtree::Meta, &serde_json::json!({"active": true}))
+        .await
+        .unwrap();
+
+    let cup_cfg = sample_cup_config("2026-demo");
+    publisher.put_cup_config(&cup_cfg).await.unwrap();
+
+    let race_result = sample_event_result("01-opener", now);
+    publisher
+        .put_cup_race("2026-demo", "01-opener", &race_result)
+        .await
+        .unwrap();
+
+    let snapshot = publisher.fetch_cups_snapshot().await.unwrap();
+    let mut expected_races = BTreeMap::new();
+    expected_races.insert("01-opener".to_owned(), race_result.clone());
+    assert_eq!(
+        snapshot.get("2026-demo"),
+        Some(&RtdbCupRecord {
+            config: cup_cfg,
+            races: expected_races,
+        })
+    );
+
+    let recorded = mock_state.patches.lock().await.clone();
+    assert_eq!(recorded.len(), 4);
+    for entry in &recorded {
+        assert_eq!(entry.ns.as_deref(), Some(ns));
+        assert_eq!(entry.auth.as_deref(), Some("owner"));
+    }
+    assert_eq!(recorded[0].method, "PATCH");
+    assert_eq!(recorded[0].path, "/live/meta.json");
+    assert_eq!(recorded[1].method, "PUT");
+    assert_eq!(recorded[1].path, "/cups/2026-demo/config.json");
+    assert_eq!(recorded[1].body["cupId"], "2026-demo");
+    assert_eq!(recorded[2].method, "PUT");
+    assert_eq!(recorded[2].path, "/cups/2026-demo/races/01-opener.json");
+    assert_eq!(recorded[2].body["event"]["eventId"], "01-opener");
+    assert_eq!(recorded[3].method, "GET");
+    assert_eq!(recorded[3].path, "/cups.json");
+
+    shutdown_tx.send(true).unwrap();
+    handle.await.unwrap();
+}
+
+#[tokio::test]
+async fn fetch_cups_snapshot_handles_null_and_omitted_empty_arrays() {
+    let (bound, mock_state, shutdown_tx, handle) = spawn_mock_rtdb(None).await.unwrap();
+    let config = FirebaseRtdbConfig::new(format!("http://{bound}?ns=demo"), None).unwrap();
+    let publisher = FirebaseRtdbPublisher::new(config).unwrap();
+
+    let empty = publisher.fetch_cups_snapshot().await.unwrap();
+    assert!(empty.is_empty());
+
+    *mock_state.cups_response.lock().await = serde_json::json!({
+        "2026-demo": {
+            "config": {
+                "cupId": "2026-demo",
+                "title": "Demo",
+                "participationPoints": 2,
+                "dropWorstNRaces": 0,
+                "timeTrialFirstBonus": 1
+            },
+            "races": {
+                "01-opener": {
+                    "schemaVersion": 1,
+                    "event": {
+                        "eventId": "01-opener",
+                        "title": "Opener",
+                        "trackName": "Stadium",
+                        "finals": {
+                            "targetGroupSize": 4,
+                            "heatsPerFinal": 1,
+                            "tieBreakByTimeTrialRank": true
+                        }
+                    },
+                    "completedAt": 25_000_000
+                }
+            }
+        }
+    });
+
+    let normalized = publisher.fetch_cups_snapshot().await.unwrap();
+    let cup = normalized.get("2026-demo").expect("cup should exist");
+    assert!(cup.config.points_by_overall_rank.is_empty());
+    let race = cup.races.get("01-opener").expect("race should exist");
+    assert!(race.time_trials.is_empty());
+    assert!(race.finals.is_empty());
+    assert!(race.overall_standings.is_empty());
+
+    shutdown_tx.send(true).unwrap();
+    handle.await.unwrap();
+}
+
+#[tokio::test]
+async fn put_cup_methods_validate_slugs_before_http_and_surface_http_errors() {
+    let (bound, mock_state, shutdown_tx, handle) =
+        spawn_mock_rtdb(Some((StatusCode::FORBIDDEN, "forbidden".to_owned())))
+            .await
+            .unwrap();
+    let config = FirebaseRtdbConfig::new(
+        format!("http://{bound}?ns=demo"),
+        Some("secret-cup-token".to_owned()),
+    )
+    .unwrap();
+    let publisher = FirebaseRtdbPublisher::new(config).unwrap();
+
+    let bad_cfg = sample_cup_config("bad/slug");
+    assert!(matches!(
+        publisher.put_cup_config(&bad_cfg).await,
+        Err(SinkError::InvalidConfig(_))
+    ));
+    let sample_res = sample_event_result("01-opener", UnixMicros::from_micros(1));
+    assert!(matches!(
+        publisher
+            .put_cup_race("2026-demo", "bad slug", &sample_res)
+            .await,
+        Err(SinkError::InvalidConfig(_))
+    ));
+    assert!(mock_state.patches.lock().await.is_empty());
+
+    let http_err = publisher
+        .put_cup_config(&sample_cup_config("2026-demo"))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        http_err,
+        SinkError::HttpStatus { status: 403, .. }
+    ));
+    assert!(!http_err.to_string().contains("secret-cup-token"));
+
+    shutdown_tx.send(true).unwrap();
+    handle.await.unwrap();
+}
+
+#[tokio::test]
+async fn http_error_bodies_collapse_multiline_json_to_single_line() {
+    let multiline = "{\n  \"error\" : \"Permission denied\"\n}\r\n".to_owned();
+    let (bound, _mock_state, shutdown_tx, handle) =
+        spawn_mock_rtdb(Some((StatusCode::UNAUTHORIZED, multiline)))
+            .await
+            .unwrap();
+    let config = FirebaseRtdbConfig::new(format!("http://{bound}?ns=demo"), None).unwrap();
+    let publisher = FirebaseRtdbPublisher::new(config).unwrap();
+
+    let err = publisher
+        .put_cup_config(&sample_cup_config("2026-demo"))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        &err,
+        SinkError::HttpStatus { status: 401, body }
+            if !body.contains('\n')
+                && !body.contains('\r')
+                && body == "{ \"error\" : \"Permission denied\" }"
+    ));
+
+    shutdown_tx.send(true).unwrap();
+    handle.await.unwrap();
 }

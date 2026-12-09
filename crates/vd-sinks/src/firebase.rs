@@ -1,13 +1,15 @@
 //! Pure 4 Hz coalescing planner and async Firebase Realtime Database REST `PATCH` sink.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
+use url::Url;
 use vd_types::time::{Clock, UnixMicros};
-use vd_types::{LiveActiveHeat, LiveBracketState, LiveEventMeta};
+use vd_types::{CupConfig, EventResult, LiveActiveHeat, LiveBracketState, LiveEventMeta};
 
 use crate::error::SinkError;
 
@@ -211,49 +213,131 @@ impl FirebaseRtdbConfig {
 
     /// Validates that `database_url` is a well-formed `http://` or `https://` URL.
     pub fn validate(&self) -> Result<(), SinkError> {
-        let _ = normalize_base_url(&self.database_url)?;
+        let _ = parse_rtdb_base_url(&self.database_url)?;
         Ok(())
     }
 
-    /// Builds the full target URL for `subtree`.
+    /// Builds the full target URL for `subtree`, preserving any base query parameters.
     pub fn subtree_url(&self, subtree: RtdbSubtree) -> Result<String, SinkError> {
-        let base = normalize_base_url(&self.database_url)?;
-        Ok(format!("{base}{}", subtree.path_suffix()))
+        build_rtdb_path_url(&self.database_url, subtree.path_suffix())
     }
+}
+
+/// Single cup season entry stored under `/cups/<cupId>` in Firebase Realtime Database.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RtdbCupRecord {
+    /// Cup scoring and metadata configuration (`/cups/<cupId>/config`).
+    pub config: CupConfig,
+    /// Finalized race results keyed by race slug (`/cups/<cupId>/races/<raceSlug>`).
+    #[serde(default)]
+    pub races: BTreeMap<String, EventResult>,
+}
+
+/// Validates that an RTDB cup or race slug is 1..=64 ASCII `[A-Za-z0-9_-]` characters.
+pub fn validate_rtdb_slug(slug: &str) -> Result<(), SinkError> {
+    if slug.is_empty() || slug.len() > 64 {
+        return Err(SinkError::InvalidConfig(format!(
+            "RTDB slug `{slug}` must be 1..=64 ASCII characters"
+        )));
+    }
+    if !slug
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(SinkError::InvalidConfig(format!(
+            "RTDB slug `{slug}` may only contain ASCII letters, digits, `_`, and `-`"
+        )));
+    }
+    Ok(())
+}
+
+/// Appends `json_path` cleanly onto `database_url`'s path before any existing query string
+/// (preserving emulator `?ns=...` query parameters) without introducing double slashes.
+pub fn build_rtdb_path_url(database_url: &str, json_path: &str) -> Result<String, SinkError> {
+    let mut parsed = parse_rtdb_base_url(database_url)?;
+    let joined = join_rtdb_path(parsed.path(), json_path);
+    parsed.set_path(&joined);
+    Ok(parsed.to_string())
 }
 
 /// Builds the full target URL for `database_url` and `subtree`.
 pub fn build_subtree_url(database_url: &str, subtree: RtdbSubtree) -> Result<String, SinkError> {
-    let base = normalize_base_url(database_url)?;
-    Ok(format!("{base}{}", subtree.path_suffix()))
+    build_rtdb_path_url(database_url, subtree.path_suffix())
 }
 
-fn normalize_base_url(raw: &str) -> Result<&str, SinkError> {
-    let trimmed = raw.trim().trim_end_matches('/');
-    let rest = trimmed
-        .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"))
-        .ok_or_else(|| {
-            SinkError::InvalidConfig("database_url must start with http:// or https://".to_owned())
-        })?;
-    if rest.is_empty() || rest.chars().any(char::is_whitespace) {
+/// Builds the validated RTDB URL for `/cups/<cup_id>/config.json`.
+pub fn build_cup_config_url(database_url: &str, cup_id: &str) -> Result<String, SinkError> {
+    validate_rtdb_slug(cup_id)?;
+    build_rtdb_path_url(database_url, &format!("/cups/{cup_id}/config.json"))
+}
+
+/// Builds the validated RTDB URL for `/cups/<cup_id>/races/<race_slug>.json`.
+pub fn build_cup_race_url(
+    database_url: &str,
+    cup_id: &str,
+    race_slug: &str,
+) -> Result<String, SinkError> {
+    validate_rtdb_slug(cup_id)?;
+    validate_rtdb_slug(race_slug)?;
+    build_rtdb_path_url(
+        database_url,
+        &format!("/cups/{cup_id}/races/{race_slug}.json"),
+    )
+}
+
+/// Builds the RTDB URL for `/cups.json`.
+pub fn build_cups_root_url(database_url: &str) -> Result<String, SinkError> {
+    build_rtdb_path_url(database_url, "/cups.json")
+}
+
+fn parse_rtdb_base_url(raw: &str) -> Result<Url, SinkError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
         return Err(SinkError::InvalidConfig(
             "database_url must include a valid host without whitespace".to_owned(),
         ));
     }
-    Ok(trimmed)
+    let parsed = Url::parse(trimmed).map_err(|err| {
+        SinkError::InvalidConfig(format!("invalid database_url `{trimmed}`: {err}"))
+    })?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(SinkError::InvalidConfig(
+            "database_url must start with http:// or https://".to_owned(),
+        ));
+    }
+    if parsed.host_str().is_none_or(str::is_empty) {
+        return Err(SinkError::InvalidConfig(
+            "database_url must include a valid host without whitespace".to_owned(),
+        ));
+    }
+    Ok(parsed)
+}
+
+fn join_rtdb_path(base_path: &str, json_path: &str) -> String {
+    let prefix = base_path.trim_end_matches('/');
+    let suffix = json_path.trim_start_matches('/');
+    if suffix.is_empty() && prefix.is_empty() {
+        return "/".to_owned();
+    }
+    if suffix.is_empty() {
+        return prefix.to_owned();
+    }
+    format!("{prefix}/{suffix}")
+}
+
+fn collapse_whitespace(raw: &str) -> String {
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn is_bearer_token(token: &str) -> bool {
+    token == "owner" || token.starts_with("ya29.")
 }
 
 fn is_loopback_url(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    let authority = trimmed
-        .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"))
-        .unwrap_or(trimmed);
-    let host_port = authority.split('/').next().unwrap_or_default();
-    host_port.starts_with("127.0.0.1")
-        || host_port.starts_with("localhost")
-        || host_port.starts_with("[::1]")
+    let Ok(parsed) = parse_rtdb_base_url(raw) else {
+        return false;
+    };
+    matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
 }
 
 /// Returns the bounded retry backoff delay (`1s -> 2s -> 5s` cap) for a consecutive failure
@@ -299,12 +383,16 @@ impl FirebaseRtdbPublisher {
         subtree: RtdbSubtree,
     ) -> Result<reqwest::RequestBuilder, SinkError> {
         let url = self.config.subtree_url(subtree)?;
+        Ok(self.build_url_request(method, url))
+    }
+
+    fn build_url_request(&self, method: reqwest::Method, url: String) -> reqwest::RequestBuilder {
         let request = self.client.request(method, url);
-        let request = match &self.config.auth_token {
+        match &self.config.auth_token {
+            Some(token) if is_bearer_token(token) => request.bearer_auth(token),
             Some(token) => request.query(&[("auth", token)]),
             None => request,
-        };
-        Ok(request)
+        }
     }
 
     async fn send_request(&self, request: reqwest::RequestBuilder) -> Result<(), SinkError> {
@@ -316,11 +404,68 @@ impl FirebaseRtdbPublisher {
         if status.is_success() {
             return Ok(());
         }
-        let body = response.text().await.unwrap_or_default();
+        let body = collapse_whitespace(&response.text().await.unwrap_or_default());
         Err(SinkError::HttpStatus {
             status: status.as_u16(),
             body,
         })
+    }
+
+    async fn send_json_response<T: serde::de::DeserializeOwned>(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> Result<T, SinkError> {
+        let response = request
+            .send()
+            .await
+            .map_err(|err| SinkError::Http(err.without_url()))?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = collapse_whitespace(&response.text().await.unwrap_or_default());
+            return Err(SinkError::HttpStatus {
+                status: status.as_u16(),
+                body,
+            });
+        }
+        response
+            .json::<T>()
+            .await
+            .map_err(|err| SinkError::Http(err.without_url()))
+    }
+
+    /// Uploads or replaces a cup season configuration at `/cups/<cupId>/config.json`.
+    pub async fn put_cup_config(&self, config: &CupConfig) -> Result<(), SinkError> {
+        let url = build_cup_config_url(&self.config.database_url, &config.cup_id)?;
+        let request = self
+            .build_url_request(reqwest::Method::PUT, url)
+            .json(config);
+        self.send_request(request).await
+    }
+
+    /// Uploads or replaces a finalized race result at `/cups/<cupId>/races/<raceSlug>.json`.
+    pub async fn put_cup_race(
+        &self,
+        cup_id: &str,
+        race_slug: &str,
+        result: &EventResult,
+    ) -> Result<(), SinkError> {
+        let url = build_cup_race_url(&self.config.database_url, cup_id, race_slug)?;
+        let request = self
+            .build_url_request(reqwest::Method::PUT, url)
+            .json(result);
+        self.send_request(request).await
+    }
+
+    /// Fetches `/cups.json`, returning an empty map when RTDB stores `null`.
+    pub async fn fetch_cups_snapshot(&self) -> Result<BTreeMap<String, RtdbCupRecord>, SinkError> {
+        let url = build_cups_root_url(&self.config.database_url)?;
+        let request = self.build_url_request(reqwest::Method::GET, url);
+        let raw: serde_json::Value = self.send_json_response(request).await?;
+        if raw.is_null() {
+            return Ok(BTreeMap::new());
+        }
+        let normalized = normalize_rtdb_cups_value(raw);
+        Ok(serde_json::from_value(normalized)?)
     }
 
     /// Sends a single `PATCH` request to `<database_url><subtree.path_suffix()>`.
@@ -443,7 +588,7 @@ async fn step_publisher_loop(
         () = wait_for_next_flush(interval, state.retry_after, clock.now()) => {
             flush_and_continue(publisher, clock, state).await
         }
-        () = wait_for_shutdown_signal(shutdown_rx) => flush_and_stop(publisher, clock, state).await,
+        () = wait_for_shutdown_signal(shutdown_rx) => flush_and_stop(publisher, clock, rx, state).await,
     }
 }
 
@@ -470,8 +615,12 @@ async fn flush_and_continue(
 async fn flush_and_stop(
     publisher: &FirebaseRtdbPublisher,
     clock: &dyn Clock,
+    rx: &mut mpsc::Receiver<FirebaseSinkUpdate>,
     state: &mut PublisherLoopState,
 ) -> PublisherStep {
+    while let Ok(update) = rx.try_recv() {
+        state.pending.apply_update(update);
+    }
     flush_best_effort(publisher, clock.now(), state).await;
     PublisherStep::Stop
 }
@@ -624,5 +773,81 @@ fn update_retry_backoff(state: &mut PublisherLoopState, now: UnixMicros, outcome
     if outcome.reliable_attempted {
         state.retry_after = None;
         state.backoff_step = 0;
+    }
+}
+
+fn normalize_rtdb_cups_value(value: serde_json::Value) -> serde_json::Value {
+    let serde_json::Value::Object(root) = value else {
+        return value;
+    };
+    let normalized = root
+        .into_iter()
+        .map(|(cup_id, entry)| (cup_id, normalize_cup_entry(entry)))
+        .collect();
+    serde_json::Value::Object(normalized)
+}
+
+fn normalize_cup_entry(value: serde_json::Value) -> serde_json::Value {
+    let serde_json::Value::Object(mut obj) = value else {
+        return value;
+    };
+    if let Some(config) = obj.get_mut("config") {
+        ensure_array_field(config, "pointsByOverallRank");
+    }
+    if let Some(races) = obj.get_mut("races") {
+        *races = normalize_races_map(races.take());
+    }
+    serde_json::Value::Object(obj)
+}
+
+fn normalize_races_map(value: serde_json::Value) -> serde_json::Value {
+    let serde_json::Value::Object(map) = value else {
+        return value;
+    };
+    let normalized = map
+        .into_iter()
+        .map(|(slug, race)| (slug, normalize_event_result_value(race)))
+        .collect();
+    serde_json::Value::Object(normalized)
+}
+
+fn normalize_event_result_value(mut value: serde_json::Value) -> serde_json::Value {
+    ensure_array_field(&mut value, "timeTrials");
+    ensure_array_field(&mut value, "finals");
+    ensure_array_field(&mut value, "overallStandings");
+    if let Some(event) = value.get_mut("event")
+        && let Some(finals) = event.get_mut("finals")
+    {
+        ensure_array_field(finals, "pointsTable");
+    }
+    if let Some(finals) = value
+        .get_mut("finals")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for node in finals {
+            normalize_final_node_value(node);
+        }
+    }
+    value
+}
+
+fn normalize_final_node_value(node: &mut serde_json::Value) {
+    ensure_array_field(node, "standings");
+    if let Some(standings) = node
+        .get_mut("standings")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for row in standings {
+            ensure_array_field(row, "heatResults");
+        }
+    }
+}
+
+fn ensure_array_field(value: &mut serde_json::Value, key: &str) {
+    let Some(obj) = value.as_object_mut() else {
+        return;
+    };
+    if obj.get(key).is_none_or(serde_json::Value::is_null) {
+        obj.insert(key.to_owned(), serde_json::Value::Array(Vec::new()));
     }
 }

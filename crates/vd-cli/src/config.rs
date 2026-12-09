@@ -93,6 +93,8 @@ pub struct SinksSection {
     pub firebase_url: Option<String>,
     /// Environment variable name carrying the Firebase RTDB auth secret (default `"VD_FIREBASE_AUTH"`).
     pub firebase_auth_env: String,
+    /// Optional cup season slug (`/cups/<cupId>`) for auto-publishing finalized race results.
+    pub cup_id: Option<String>,
 }
 
 impl Default for SinksSection {
@@ -103,6 +105,7 @@ impl Default for SinksSection {
             export_path: None,
             firebase_url: None,
             firebase_auth_env: "VD_FIREBASE_AUTH".to_owned(),
+            cup_id: None,
         }
     }
 }
@@ -132,6 +135,8 @@ pub struct ResolvedRunOptions {
     pub firebase_auth_env: String,
     /// Optional Firebase auth token (populated outside pure merge logic).
     pub firebase_auth_token: Option<String>,
+    /// Optional cup season slug (`/cups/<cupId>`) for auto-publishing finalized race results.
+    pub cup_id: Option<String>,
     /// Whether to disable the interactive TUI.
     pub headless: bool,
 }
@@ -151,6 +156,14 @@ pub struct ResolvedReplayOptions {
     pub export_path: Option<PathBuf>,
     /// Parsed bind address for the local live `WebSocket` / HTTP server.
     pub local_ws_addr: SocketAddr,
+    /// Optional Firebase RTDB base URL.
+    pub firebase_url: Option<String>,
+    /// Environment variable name used to look up the Firebase auth token.
+    pub firebase_auth_env: String,
+    /// Optional Firebase auth token (populated outside pure merge logic).
+    pub firebase_auth_token: Option<String>,
+    /// Optional cup season slug (`/cups/<cupId>`) for auto-publishing finalized race results.
+    pub cup_id: Option<String>,
     /// Whether to disable the interactive TUI.
     pub headless: bool,
 }
@@ -178,6 +191,8 @@ pub struct ResolvedResumeOptions {
     pub firebase_auth_env: String,
     /// Optional Firebase auth token (populated outside pure merge logic).
     pub firebase_auth_token: Option<String>,
+    /// Optional cup season slug (`/cups/<cupId>`) for auto-publishing finalized race results.
+    pub cup_id: Option<String>,
     /// Whether to disable the interactive TUI.
     pub headless: bool,
 }
@@ -270,11 +285,12 @@ pub fn merge_run_config(base: CliConfig, args: &RunArgs) -> anyhow::Result<Resol
         firebase_url: args.firebase_url.clone().or(base.sinks.firebase_url),
         firebase_auth_env: base.sinks.firebase_auth_env,
         firebase_auth_token: None,
+        cup_id: args.cup_id.clone().or(base.sinks.cup_id),
         headless: args.headless,
     })
 }
 
-/// Merges [`ReplayArgs`] CLI overrides onto a base [`CliConfig`] purely.
+/// Merges [`ReplayArgs`] CLI overrides onto a base [`CliConfig`] purely without reading env vars.
 pub fn merge_replay_config(
     base: CliConfig,
     args: &ReplayArgs,
@@ -298,6 +314,10 @@ pub fn merge_replay_config(
             .unwrap_or(base.sinks.checkpoint_path),
         export_path: args.export.clone().or(base.sinks.export_path),
         local_ws_addr,
+        firebase_url: args.firebase_url.clone().or(base.sinks.firebase_url),
+        firebase_auth_env: base.sinks.firebase_auth_env,
+        firebase_auth_token: None,
+        cup_id: args.cup_id.clone().or(base.sinks.cup_id),
         headless: args.headless,
     })
 }
@@ -323,6 +343,7 @@ pub fn merge_resume_config(
         firebase_url: args.firebase_url.clone().or(base.sinks.firebase_url),
         firebase_auth_env: base.sinks.firebase_auth_env,
         firebase_auth_token: None,
+        cup_id: args.cup_id.clone().or(base.sinks.cup_id),
         headless: args.headless,
     })
 }

@@ -1,13 +1,24 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FakeRaceFeedAdapter } from '../src/adapters/fakeAdapter';
+import {
+  FirebaseCupAdapter,
+  StaticCupAdapter,
+  type LoadedCupDataset,
+} from '../src/adapters/firebaseCupAdapter';
 import { FirebaseRtdbAdapter, type EventSourceLike } from '../src/adapters/firebaseRtdbAdapter';
 import { LocalWebSocketAdapter, type WebSocketLike } from '../src/adapters/localWsAdapter';
 import {
+  normalizeCupConfig,
+  normalizeEventResult,
+  parseCupConfig,
   parseEventResult,
   parseLiveBracketState,
   parseLiveFeedMessage,
 } from '../src/adapters/parsers';
+import { buildRtdbEndpointUrl } from '../src/adapters/rtdbUrl';
 import { selectLiveAdapter } from '../src/composables/useLiveRaceFeed';
+import type { CupConfig } from '../src/generated/CupConfig';
+import type { EventResult } from '../src/generated/EventResult';
 import type { LiveActiveHeat } from '../src/generated/LiveActiveHeat';
 import type { LiveBracketState } from '../src/generated/LiveBracketState';
 import type { LiveEventMeta } from '../src/generated/LiveEventMeta';
@@ -480,5 +491,287 @@ describe('FirebaseRtdbAdapter & FakeRaceFeedAdapter', () => {
     expect(selectLiveAdapter('?rtdb=https://demo.firebaseio.com', 'localhost')).toBeInstanceOf(FirebaseRtdbAdapter);
     expect(selectLiveAdapter('', 'localhost', 'https://env.firebaseio.com')).toBeInstanceOf(FirebaseRtdbAdapter);
     expect(selectLiveAdapter('', 'localhost')).toBeInstanceOf(LocalWebSocketAdapter);
+  });
+
+  it('uses buildRtdbEndpointUrl for emulator ?ns= URLs in FirebaseRtdbAdapter', () => {
+    const urls: string[] = [];
+    const adapter = new FirebaseRtdbAdapter({
+      rtdbUrl: 'http://127.0.0.1:9005?ns=demo-velocidrone-sim-cup-default-rtdb',
+      createEventSource: (url) => {
+        urls.push(url);
+        return new FakeEventSource();
+      },
+    });
+    adapter.subscribe({
+      onMeta: () => undefined,
+      onBracket: () => undefined,
+      onActiveHeat: () => undefined,
+      onConnectionChange: () => undefined,
+    });
+    expect(urls).toEqual([
+      'http://127.0.0.1:9005/live.json?ns=demo-velocidrone-sim-cup-default-rtdb',
+    ]);
+  });
+});
+
+const SAMPLE_CUP_CONFIG: CupConfig = {
+  cupId: '2026-winter',
+  title: '2026 Winter Cup',
+  pointsByOverallRank: [25, 20, 16],
+  participationPoints: 2,
+  dropWorstNRaces: 1,
+  timeTrialFirstBonus: 1,
+};
+
+const SAMPLE_EVENT_RESULT: EventResult = {
+  schemaVersion: 1,
+  event: {
+    eventId: '01-opener',
+    title: 'Round 1 Opener',
+    trackName: 'Arena',
+    finals: {
+      targetGroupSize: 4,
+      heatsPerFinal: 3,
+      pointsTable: [10, 8, 6, 4],
+      tieBreakByTimeTrialRank: true,
+    },
+  },
+  completedAt: 1_700_000_000_000_000,
+  timeTrials: [],
+  finals: [],
+  overallStandings: [
+    {
+      overallRank: 1,
+      pilotName: 'VortexFPV',
+      uid: 1001,
+      timeTrialRank: 1,
+      finalReached: 0,
+      finalPoints: 10,
+    },
+  ],
+};
+
+describe('buildRtdbEndpointUrl', () => {
+  it('appends jsonPath cleanly and preserves query parameters such as ?ns=', () => {
+    expect(buildRtdbEndpointUrl('https://demo.firebaseio.com/', '/live.json')).toBe(
+      'https://demo.firebaseio.com/live.json',
+    );
+    expect(buildRtdbEndpointUrl('https://demo.firebaseio.com', '/cups.json')).toBe(
+      'https://demo.firebaseio.com/cups.json',
+    );
+    expect(
+      buildRtdbEndpointUrl(
+        'http://127.0.0.1:9005?ns=demo-velocidrone-sim-cup-default-rtdb',
+        '/cups.json',
+      ),
+    ).toBe('http://127.0.0.1:9005/cups.json?ns=demo-velocidrone-sim-cup-default-rtdb');
+    expect(
+      buildRtdbEndpointUrl(
+        'https://example.com/subpath/?ns=my-ns',
+        'live.json',
+      ),
+    ).toBe('https://example.com/subpath/live.json?ns=my-ns');
+  });
+});
+
+describe('CupConfig and RTDB normalization', () => {
+  it('parses CupConfig and normalizes omitted empty arrays and numeric-keyed maps', () => {
+    expect(parseCupConfig(SAMPLE_CUP_CONFIG)).toEqual(SAMPLE_CUP_CONFIG);
+    expect(parseCupConfig({ cupId: 'bad' })).toBeNull();
+
+    const normalizedConfig = parseCupConfig(
+      normalizeCupConfig({
+        cupId: '2026-empty',
+        title: 'Empty Points Cup',
+        participationPoints: 2,
+        dropWorstNRaces: 0,
+        timeTrialFirstBonus: 1,
+      }),
+    );
+    expect(normalizedConfig?.pointsByOverallRank).toEqual([]);
+
+    const normalizedMappedConfig = parseCupConfig(
+      normalizeCupConfig({
+        ...SAMPLE_CUP_CONFIG,
+        pointsByOverallRank: { '1': 20, '0': 25 },
+      }),
+    );
+    expect(normalizedMappedConfig?.pointsByOverallRank).toEqual([25, 20]);
+
+    const normalizedRace = parseEventResult(
+      normalizeEventResult({
+        schemaVersion: 1,
+        event: {
+          eventId: '02-empty',
+          title: 'Round 2',
+          trackName: 'Arena',
+          finals: {
+            targetGroupSize: 4,
+            heatsPerFinal: 3,
+            tieBreakByTimeTrialRank: true,
+          },
+        },
+        completedAt: 1_700_000_005_000_000,
+        overallStandings: {
+          '0': {
+            overallRank: 1,
+            pilotName: 'NoUidPilot',
+            timeTrialRank: 1,
+            finalReached: 0,
+            finalPoints: 10,
+          },
+        },
+      }),
+    );
+    expect(normalizedRace).not.toBeNull();
+    expect(normalizedRace?.event.finals.pointsTable).toEqual([]);
+    expect(normalizedRace?.timeTrials).toEqual([]);
+    expect(normalizedRace?.finals).toEqual([]);
+    expect(normalizedRace?.overallStandings[0]?.uid).toBeNull();
+  });
+});
+
+describe('FirebaseCupAdapter & StaticCupAdapter', () => {
+  it('streams /cups.json SSE put, patch, null deletions, and sorts cups deterministically', () => {
+    const created: FakeEventSource[] = [];
+    const urls: string[] = [];
+    const adapter = new FirebaseCupAdapter({
+      rtdbUrl: 'http://127.0.0.1:9005?ns=demo-velocidrone-sim-cup-default-rtdb',
+      createEventSource: (url) => {
+        urls.push(url);
+        const source = new FakeEventSource();
+        created.push(source);
+        return source;
+      },
+    });
+
+    const emissions: Array<readonly LoadedCupDataset[]> = [];
+    const connections: boolean[] = [];
+
+    const unsubscribe = adapter.subscribe({
+      onDatasets: (datasets) => emissions.push(datasets),
+      onConnectionChange: (connected) => connections.push(connected),
+    });
+
+    expect(urls).toEqual([
+      'http://127.0.0.1:9005/cups.json?ns=demo-velocidrone-sim-cup-default-rtdb',
+    ]);
+
+    const source = requireDefined(created[0]);
+    source.emit('open', new Event('open'));
+    expect(connections).toEqual([true]);
+
+    source.emit(
+      'put',
+      new MessageEvent('put', {
+        data: JSON.stringify({
+          path: '/',
+          data: {
+            '2026-winter': {
+              config: SAMPLE_CUP_CONFIG,
+              races: {
+                '01-opener': {
+                  schemaVersion: 1,
+                  event: SAMPLE_EVENT_RESULT.event,
+                  completedAt: SAMPLE_EVENT_RESULT.completedAt,
+                  overallStandings: SAMPLE_EVENT_RESULT.overallStandings,
+                },
+              },
+            },
+            '2025-autumn': {
+              config: { ...SAMPLE_CUP_CONFIG, cupId: '2025-autumn', title: '2025 Autumn Cup' },
+            },
+            'broken-cup': {
+              config: { cupId: 'broken-cup' },
+            },
+          },
+        }),
+      }),
+    );
+
+    const firstSnap = requireDefined(emissions[0]);
+    expect(firstSnap.map((d) => d.cupId)).toEqual(['2025-autumn', '2026-winter']);
+    expect(firstSnap[0]?.summary.races).toEqual([]);
+    expect(firstSnap[1]?.summary.standings[0]?.countedPoints).toBe(26);
+
+    source.emit(
+      'patch',
+      new MessageEvent('patch', {
+        data: JSON.stringify({
+          path: '/2026-winter/config',
+          data: { title: '2026 Winter Cup (Updated)' },
+        }),
+      }),
+    );
+    const afterConfigPatch = requireDefined(emissions[1]);
+    expect(afterConfigPatch[1]?.summary.config.title).toBe('2026 Winter Cup (Updated)');
+    expect(afterConfigPatch[1]?.summary.config.pointsByOverallRank).toEqual([25, 20, 16]);
+
+    source.emit(
+      'put',
+      new MessageEvent('put', {
+        data: JSON.stringify({
+          path: '/2026-winter/races/02-round',
+          data: {
+            ...SAMPLE_EVENT_RESULT,
+            event: { ...SAMPLE_EVENT_RESULT.event, eventId: '02-round', title: 'Round 2' },
+            completedAt: SAMPLE_EVENT_RESULT.completedAt + 1000,
+          },
+        }),
+      }),
+    );
+    expect(requireDefined(emissions[2])[1]?.summary.races).toHaveLength(2);
+
+    source.emit(
+      'patch',
+      new MessageEvent('patch', {
+        data: JSON.stringify({
+          path: '/2026-winter/races',
+          data: { '01-opener': null },
+        }),
+      }),
+    );
+    const afterRaceDeletePatch = requireDefined(emissions[3]);
+    expect(afterRaceDeletePatch[1]?.summary.races.map((r) => r.raceSlug)).toEqual(['02-round']);
+
+    source.emit(
+      'put',
+      new MessageEvent('put', {
+        data: JSON.stringify({
+          path: '/2025-autumn',
+          data: null,
+        }),
+      }),
+    );
+    expect(requireDefined(emissions[4]).map((d) => d.cupId)).toEqual(['2026-winter']);
+
+    source.emit('error', new Event('error'));
+    expect(connections).toEqual([true, false]);
+
+    unsubscribe();
+    expect(source.closed).toBe(true);
+  });
+
+  it('emits static datasets synchronously via StaticCupAdapter', () => {
+    const staticDataset: LoadedCupDataset = {
+      cupId: 'static-cup',
+      summary: {
+        config: SAMPLE_CUP_CONFIG,
+        races: [],
+        standings: [],
+      },
+    };
+    const adapter = new StaticCupAdapter([staticDataset]);
+    const emissions: Array<readonly LoadedCupDataset[]> = [];
+    const connections: boolean[] = [];
+
+    const unsub = adapter.subscribe({
+      onDatasets: (datasets) => emissions.push(datasets),
+      onConnectionChange: (connected) => connections.push(connected),
+    });
+    unsub();
+
+    expect(connections).toEqual([true]);
+    expect(emissions).toEqual([[staticDataset]]);
   });
 });

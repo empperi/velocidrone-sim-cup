@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Plugin, ResolvedConfig } from 'vite';
-import { isRecord, parseEventResult } from '../adapters/parsers';
+import { parseCupConfig, parseEventResult } from '../adapters/parsers';
 import { computeCupStandings, type CupStandingsSummary, type RaceArchiveEntry } from '../cup-aggregator/aggregate';
 import type { CupConfig } from '../generated/CupConfig';
 import type { EventResult } from '../generated/EventResult';
@@ -17,51 +17,12 @@ export interface LoadedCupDataset {
   readonly summary: CupStandingsSummary;
 }
 
-function parseNumberArray(value: unknown): number[] | null {
-  if (!Array.isArray(value)) {
-    return null;
-  }
-  const items: unknown[] = value;
-  if (!items.every((item): item is number => typeof item === 'number' && Number.isFinite(item))) {
-    return null;
-  }
-  return items.map((item) => item);
-}
-
-function parseCupConfigScalars(
-  raw: Record<string, unknown>,
-): Omit<CupConfig, 'pointsByOverallRank'> | null {
-  if (
-    typeof raw.cupId !== 'string' ||
-    typeof raw.title !== 'string' ||
-    typeof raw.participationPoints !== 'number' ||
-    typeof raw.dropWorstNRaces !== 'number' ||
-    typeof raw.timeTrialFirstBonus !== 'number'
-  ) {
-    return null;
-  }
-  return {
-    cupId: raw.cupId,
-    title: raw.title,
-    participationPoints: raw.participationPoints,
-    dropWorstNRaces: raw.dropWorstNRaces,
-    timeTrialFirstBonus: raw.timeTrialFirstBonus,
-  };
-}
-
-function parseCupConfig(raw: unknown, filePath: string): CupConfig {
-  if (!isRecord(raw)) {
+function parseCupConfigFile(raw: unknown, filePath: string): CupConfig {
+  const parsed = parseCupConfig(raw);
+  if (parsed === null) {
     throw new Error(`Invalid CupConfig object in ${filePath}`);
   }
-  const scalars = parseCupConfigScalars(raw);
-  const parsedPoints = parseNumberArray(raw.pointsByOverallRank);
-  if (scalars === null || parsedPoints === null) {
-    throw new Error(`Malformed CupConfig fields in ${filePath}`);
-  }
-  return {
-    ...scalars,
-    pointsByOverallRank: parsedPoints,
-  };
+  return parsed;
 }
 
 function parseRaceFile(raw: unknown, filePath: string): EventResult {
@@ -96,7 +57,7 @@ function loadSingleCup(cupDir: string): LoadedCupDataset | null {
     return null;
   }
   const parsedConfig: unknown = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-  const config = parseCupConfig(parsedConfig, configPath);
+  const config = parseCupConfigFile(parsedConfig, configPath);
   const races = loadRacesFromDir(path.join(cupDir, 'races'));
   return {
     cupId: config.cupId,

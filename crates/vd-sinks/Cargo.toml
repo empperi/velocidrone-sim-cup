@@ -15,6 +15,7 @@ thiserror = { workspace = true }
 tokio = { workspace = true }
 tower-http = { version = "0.6", features = ["cors"] }
 tracing = { workspace = true }
+url = { workspace = true }
 vd-types = { workspace = true }
 
 [dev-dependencies]

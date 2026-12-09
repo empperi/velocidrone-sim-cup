@@ -47,6 +47,7 @@ session_checkpoint.json
 .env
 .env.*
 !.env.example
+!.env.*.example
 *firebase-adminsdk*.json
 *service-account*.json
 /secrets/

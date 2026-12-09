@@ -16,6 +16,12 @@ export function createAppRouter(): Router {
         component: CupStandingsView,
       },
       {
+        path: '/cups/:cupId/races/:raceSlug',
+        name: 'cup-race-detail',
+        component: RaceDetailView,
+        props: true,
+      },
+      {
         path: '/races/:raceSlug',
         name: 'race-detail',
         component: RaceDetailView,

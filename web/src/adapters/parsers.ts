@@ -1,4 +1,5 @@
 import type { ActivePilotProgress } from '../generated/ActivePilotProgress';
+import type { CupConfig } from '../generated/CupConfig';
 import type { EventConfig } from '../generated/EventConfig';
 import type { EventPhase } from '../generated/EventPhase';
 import type { EventResult } from '../generated/EventResult';
@@ -13,7 +14,10 @@ import type { OverallStanding } from '../generated/OverallStanding';
 import type { PilotHeatResult } from '../generated/PilotHeatResult';
 import type { TimeTrialEntry } from '../generated/TimeTrialEntry';
 import type { TimeTrialMetric } from '../generated/TimeTrialMetric';
+import { isRecord, normalizeCupConfig, normalizeEventResult } from './rtdbNormalize';
 import type { LiveFeedMessage } from './types';
+
+export { isRecord, normalizeCupConfig, normalizeEventResult };
 
 const EVENT_PHASES: readonly EventPhase[] = [
   'lobbySetup',
@@ -22,13 +26,6 @@ const EVENT_PHASES: readonly EventPhase[] = [
   'finalsRunning',
   'eventCompleted',
 ];
-
-/**
- * Narrows an unknown value to a plain string-keyed object record.
- */
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
@@ -563,5 +560,47 @@ export function parseEventResult(value: unknown): EventResult | null {
     timeTrials,
     finals,
     overallStandings,
+  };
+}
+
+function parseCupConfigScalars(
+  value: Record<string, unknown>,
+): Omit<CupConfig, 'pointsByOverallRank'> | null {
+  if (
+    typeof value.cupId !== 'string' ||
+    value.cupId.length === 0 ||
+    typeof value.title !== 'string' ||
+    !isFiniteNumber(value.participationPoints) ||
+    !isFiniteNumber(value.dropWorstNRaces) ||
+    !isFiniteNumber(value.timeTrialFirstBonus)
+  ) {
+    return null;
+  }
+  return {
+    cupId: value.cupId,
+    title: value.title,
+    participationPoints: value.participationPoints,
+    dropWorstNRaces: value.dropWorstNRaces,
+    timeTrialFirstBonus: value.timeTrialFirstBonus,
+  };
+}
+
+/**
+ * Parses and validates an untrusted JSON object as {@link CupConfig}.
+ */
+export function parseCupConfig(value: unknown): CupConfig | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const scalars = parseCupConfigScalars(value);
+  const pointsByOverallRank = parseArray(value.pointsByOverallRank, (item) =>
+    isFiniteNumber(item) ? item : null,
+  );
+  if (scalars === null || pointsByOverallRank === null) {
+    return null;
+  }
+  return {
+    ...scalars,
+    pointsByOverallRank,
   };
 }

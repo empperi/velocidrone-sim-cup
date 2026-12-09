@@ -1,0 +1,24 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "live": {
+      ".read": true,
+      ".write": "auth != null"
+    },
+    "cups": {
+      ".read": true,
+      ".write": "auth != null",
+      "$cupId": {
+        "config": {
+          ".validate": "newData.hasChildren(['cupId', 'title', 'participationPoints', 'dropWorstNRaces', 'timeTrialFirstBonus']) && newData.child('cupId').isString() && newData.child('title').isString() && newData.child('participationPoints').isNumber() && newData.child('dropWorstNRaces').isNumber() && newData.child('timeTrialFirstBonus').isNumber()"
+        },
+        "races": {
+          "$raceSlug": {
+            ".validate": "newData.hasChildren(['schemaVersion', 'event', 'completedAt']) && newData.child('schemaVersion').val() === 1 && newData.child('completedAt').isNumber() && newData.child('event').hasChildren(['eventId', 'title', 'trackName', 'finals'])"
+          }
+        }
+      }
+    }
+  }
+}

@@ -805,6 +805,37 @@ th {
   color: var(--accent);
 }
 
+.cup-selector-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  margin-bottom: 0.85rem;
+}
+
+.cup-pill {
+  cursor: pointer;
+  padding: 0.44rem 0.9rem;
+  border-radius: 999px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 0.86rem;
+  font-weight: 700;
+  transition: border-color 0.16s ease, color 0.16s ease, background-color 0.16s ease;
+}
+
+.cup-pill:hover {
+  color: var(--text);
+  border-color: var(--border-bright);
+}
+
+.cup-pill.is-active {
+  background: rgba(34, 211, 238, 0.14);
+  border-color: rgba(34, 211, 238, 0.6);
+  color: var(--accent);
+}
+
 .offline-card {
   text-align: center;
   padding: 2.5rem 1.5rem;

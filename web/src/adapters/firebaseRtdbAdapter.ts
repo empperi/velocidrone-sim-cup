@@ -4,6 +4,12 @@ import {
   parseLiveBracketState,
   parseLiveEventMeta,
 } from './parsers';
+import {
+  normalizeLiveActiveHeat,
+  normalizeLiveBracketState,
+  parseRtdbSseEvent,
+} from './rtdbNormalize';
+import { buildRtdbEndpointUrl } from './rtdbUrl';
 import type { RaceFeedAdapter, RaceFeedCallbacks } from './types';
 
 /**
@@ -20,140 +26,6 @@ export interface EventSourceLike {
 export interface FirebaseRtdbAdapterOptions {
   readonly rtdbUrl: string;
   readonly createEventSource?: (url: string) => EventSourceLike;
-}
-
-function normalizeLiveEndpoint(rtdbUrl: string): string {
-  const trimmed = rtdbUrl.replace(/\/+$/u, '');
-  return `${trimmed}/live.json`;
-}
-
-function parseJsonRecord(rawJson: string): Record<string, unknown> | null {
-  try {
-    const parsed: unknown = JSON.parse(rawJson);
-    return isRecord(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-function parseSseEvent(event: Event): { readonly path: string; readonly data: unknown } | null {
-  if (!(event instanceof MessageEvent) || typeof event.data !== 'string') {
-    return null;
-  }
-  const parsed = parseJsonRecord(event.data);
-  if (parsed === null || typeof parsed.path !== 'string') {
-    return null;
-  }
-  return { path: parsed.path, data: parsed.data };
-}
-
-const NUMERIC_KEY_RE = /^(?:0|[1-9]\d*)$/u;
-
-function orNull(value: unknown): unknown {
-  return value === undefined ? null : value;
-}
-
-function normalizeRtdbArray(value: unknown): unknown {
-  if (value === undefined || value === null) {
-    return [];
-  }
-  if (Array.isArray(value)) {
-    return value;
-  }
-  if (!isRecord(value)) {
-    return value;
-  }
-  const entries = Object.entries(value);
-  if (!entries.every(([key]) => NUMERIC_KEY_RE.test(key))) {
-    return value;
-  }
-  return entries
-    .toSorted(([keyA], [keyB]) => Number(keyA) - Number(keyB))
-    .map(([, item]) => item);
-}
-
-function normalizeArrayItems(
-  value: unknown,
-  normalizeItem: (item: unknown) => unknown,
-): unknown {
-  const normalized = normalizeRtdbArray(value);
-  return Array.isArray(normalized) ? normalized.map(normalizeItem) : normalized;
-}
-
-function normalizeTimeTrialEntry(value: unknown): unknown {
-  if (!isRecord(value)) {
-    return value;
-  }
-  return {
-    ...value,
-    uid: orNull(value.uid),
-    bestLapMs: orNull(value.bestLapMs),
-  };
-}
-
-function normalizePilotHeatResult(value: unknown): unknown {
-  if (!isRecord(value)) {
-    return value;
-  }
-  return {
-    ...value,
-    position: orNull(value.position),
-    totalTimeMs: orNull(value.totalTimeMs),
-  };
-}
-
-function normalizeFinalPilotStanding(value: unknown): unknown {
-  if (!isRecord(value)) {
-    return value;
-  }
-  return {
-    ...value,
-    uid: orNull(value.uid),
-    heatResults: normalizeArrayItems(value.heatResults, normalizePilotHeatResult),
-  };
-}
-
-function normalizeFinalBracketNode(value: unknown): unknown {
-  if (!isRecord(value)) {
-    return value;
-  }
-  return {
-    ...value,
-    standings: normalizeArrayItems(value.standings, normalizeFinalPilotStanding),
-  };
-}
-
-function normalizeLiveBracketState(value: unknown): unknown {
-  if (!isRecord(value)) {
-    return value;
-  }
-  return {
-    ...value,
-    timeTrials: normalizeArrayItems(value.timeTrials, normalizeTimeTrialEntry),
-    finals: normalizeArrayItems(value.finals, normalizeFinalBracketNode),
-  };
-}
-
-function normalizeActivePilotProgress(value: unknown): unknown {
-  if (!isRecord(value)) {
-    return value;
-  }
-  return {
-    ...value,
-    uid: orNull(value.uid),
-  };
-}
-
-function normalizeLiveActiveHeat(value: unknown): unknown {
-  if (!isRecord(value)) {
-    return value;
-  }
-  return {
-    ...value,
-    finalIndex: orNull(value.finalIndex),
-    countdown: orNull(value.countdown),
-    pilots: normalizeArrayItems(value.pilots, normalizeActivePilotProgress),
-  };
 }
 
 function dispatchRootActiveHeat(
@@ -248,7 +120,7 @@ export class FirebaseRtdbAdapter implements RaceFeedAdapter {
    * Creates an RTDB Server-Sent Events adapter for `options.rtdbUrl`.
    */
   public constructor(options: FirebaseRtdbAdapterOptions) {
-    this.streamUrl = normalizeLiveEndpoint(options.rtdbUrl);
+    this.streamUrl = buildRtdbEndpointUrl(options.rtdbUrl, '/live.json');
     this.createEventSource = options.createEventSource ?? ((url) => new EventSource(url));
   }
 
@@ -258,7 +130,7 @@ export class FirebaseRtdbAdapter implements RaceFeedAdapter {
   public subscribe(callbacks: RaceFeedCallbacks): () => void {
     const source = this.createEventSource(this.streamUrl);
     const handleStreamEvent = (isPut: boolean) => (event: Event): void => {
-      const parsed = parseSseEvent(event);
+      const parsed = parseRtdbSseEvent(event);
       if (parsed !== null) {
         dispatchRtdbEvent(parsed.path, parsed.data, callbacks, isPut);
       }

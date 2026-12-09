@@ -25,6 +25,7 @@ use crate::config::{
     load_or_default_cli_config, merge_replay_config, merge_resume_config, merge_run_config,
     read_firebase_auth_env,
 };
+use crate::cup_commands::run_cup_command;
 use crate::session::{
     SessionChannels, SessionSnapshot, run_live_session, run_replay_session, run_resume_session,
     session_channel_pair,
@@ -47,6 +48,10 @@ pub async fn run_command(command: Commands) -> anyhow::Result<()> {
         Commands::Run(args) => run_live(args).await,
         Commands::Replay(args) => run_replay(args).await,
         Commands::Resume(args) => run_resume(args).await,
+        Commands::Cup(args) => {
+            init_console_tracing();
+            run_cup_command(args).await
+        }
     }
 }
 
@@ -71,13 +76,15 @@ pub async fn run_live(args: RunArgs) -> anyhow::Result<()> {
 /// Replays a `.jsonl` capture file through the tournament engine and local live server.
 pub async fn run_replay(args: ReplayArgs) -> anyhow::Result<()> {
     let base = load_or_default_cli_config(args.config.as_deref())?;
-    let options = merge_replay_config(base, &args)?;
+    let mut options = merge_replay_config(base, &args)?;
+    options.firebase_auth_token = read_firebase_auth_env(&options.firebase_auth_env);
     let headless = options.headless;
     init_session_tracing(headless);
     let wait_on_eof = !headless;
     let local_ws_addr = options.local_ws_addr;
+    let firebase_enabled = options.firebase_url.is_some();
 
-    let state = run_session_mode(headless, local_ws_addr, false, move |channels| {
+    let state = run_session_mode(headless, local_ws_addr, firebase_enabled, move |channels| {
         run_replay_session(options, SystemClock, None, wait_on_eof, channels)
     })
     .await?;

@@ -8,7 +8,7 @@ use std::time::Duration;
 use clap::Parser;
 use tempfile::tempdir;
 use vd_cli::{
-    Cli, CliConfig, Commands, EventSection, ReplayArgs, ResolvedReplayOptions,
+    Cli, CliConfig, Commands, CupCommand, EventSection, ReplayArgs, ResolvedReplayOptions,
     ResolvedResumeOptions, ResolvedRunOptions, ResumeArgs, RunArgs, SinksSection,
     VelocidroneSection, load_cli_config_file, merge_replay_config, merge_resume_config,
     merge_run_config, parse_cli_config_toml, resolve_replay_speed, to_event_config,
@@ -40,6 +40,7 @@ fn parse_cli_config_toml_empty_uses_all_defaults() {
             export_path: None,
             firebase_url: None,
             firebase_auth_env: "VD_FIREBASE_AUTH".to_owned(),
+            cup_id: None,
         },
     };
     assert_eq!(cfg, expected);
@@ -54,12 +55,14 @@ target_group_size = 5
 
 [sinks]
 firebase_url = "https://example.firebaseio.com"
+cup_id = "2026-demo"
 "#;
     let cfg = parse_cli_config_toml(raw).expect("partial TOML should parse");
     let mut expected = CliConfig::default();
     expected.event.event_id = "round-02".to_owned();
     expected.event.target_group_size = 5;
     expected.sinks.firebase_url = Some("https://example.firebaseio.com".to_owned());
+    expected.sinks.cup_id = Some("2026-demo".to_owned());
     assert_eq!(cfg, expected);
 }
 
@@ -86,6 +89,7 @@ checkpoint_path = "state/cp.json"
 export_path = "exports/round1.json"
 firebase_url = "https://cup.firebaseio.com"
 firebase_auth_env = "CUSTOM_FB_AUTH"
+cup_id = "winter-2026"
 "#;
     let cfg = parse_cli_config_toml(raw).expect("full TOML should parse");
     assert_eq!(
@@ -94,6 +98,7 @@ firebase_auth_env = "CUSTOM_FB_AUTH"
     );
     assert_eq!(cfg.sinks.local_ws_addr, "0.0.0.0:9100");
     assert_eq!(cfg.sinks.firebase_auth_env, "CUSTOM_FB_AUTH");
+    assert_eq!(cfg.sinks.cup_id.as_deref(), Some("winter-2026"));
     assert_eq!(
         to_event_config(&cfg.event),
         EventConfig {
@@ -153,6 +158,7 @@ fn merge_run_config_applies_cli_overrides_over_toml() {
         export: Some(PathBuf::from("out/result.json")),
         local_ws: Some("127.0.0.1:9555".to_owned()),
         firebase_url: Some("https://cli.firebaseio.com".to_owned()),
+        cup_id: Some("cli-cup".to_owned()),
         headless: true,
     };
     let expected = ResolvedRunOptions {
@@ -172,6 +178,7 @@ fn merge_run_config_applies_cli_overrides_over_toml() {
         firebase_url: Some("https://cli.firebaseio.com".to_owned()),
         firebase_auth_env: "MY_FB_SECRET".to_owned(),
         firebase_auth_token: None,
+        cup_id: Some("cli-cup".to_owned()),
         headless: true,
     };
     assert_eq!(merge_run_config(base, &args).expect("merge_run"), expected);
@@ -193,6 +200,7 @@ fn merge_run_config_url_override_and_invalid_local_ws_error() {
         export: None,
         local_ws: None,
         firebase_url: None,
+        cup_id: None,
         headless: false,
     };
     let resolved = merge_run_config(base.clone(), &args).expect("merge with url");
@@ -221,6 +229,8 @@ fn merge_replay_config_applies_overrides() {
         checkpoint: Some(PathBuf::from("replay_cp.json")),
         export: Some(PathBuf::from("replay_result.json")),
         local_ws: Some("127.0.0.1:9010".to_owned()),
+        firebase_url: Some("http://127.0.0.1:9005?ns=demo".to_owned()),
+        cup_id: Some("2026-demo".to_owned()),
         headless: true,
     };
     let expected = ResolvedReplayOptions {
@@ -235,6 +245,10 @@ fn merge_replay_config_applies_overrides() {
         checkpoint_path: PathBuf::from("replay_cp.json"),
         export_path: Some(PathBuf::from("replay_result.json")),
         local_ws_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9010),
+        firebase_url: Some("http://127.0.0.1:9005?ns=demo".to_owned()),
+        firebase_auth_env: "VD_FIREBASE_AUTH".to_owned(),
+        firebase_auth_token: None,
+        cup_id: Some("2026-demo".to_owned()),
         headless: true,
     };
     assert_eq!(
@@ -255,6 +269,7 @@ fn merge_resume_config_applies_overrides() {
         export: None,
         local_ws: Some("127.0.0.1:9020".to_owned()),
         firebase_url: Some("https://resume.firebaseio.com".to_owned()),
+        cup_id: Some("2026-demo".to_owned()),
         headless: false,
     };
     let expected = ResolvedResumeOptions {
@@ -268,6 +283,7 @@ fn merge_resume_config_applies_overrides() {
         firebase_url: Some("https://resume.firebaseio.com".to_owned()),
         firebase_auth_env: "VD_FIREBASE_AUTH".to_owned(),
         firebase_auth_token: None,
+        cup_id: Some("2026-demo".to_owned()),
         headless: false,
     };
     assert_eq!(
@@ -303,6 +319,8 @@ fn clap_parses_run_and_rejects_url_port_conflict() {
         "127.0.0.1:9001",
         "--firebase-url",
         "https://fb.example.com",
+        "--cup-id",
+        "2026-demo",
         "--headless",
     ])
     .expect("run args should parse");
@@ -311,6 +329,7 @@ fn clap_parses_run_and_rejects_url_port_conflict() {
     };
     assert_eq!(run_args.port, Some(60005));
     assert_eq!(run_args.event_id.as_deref(), Some("ev-1"));
+    assert_eq!(run_args.cup_id.as_deref(), Some("2026-demo"));
     assert!(run_args.headless);
 
     assert!(
@@ -333,6 +352,10 @@ fn clap_parses_replay_and_rejects_speed_instant_conflict() {
         "replay",
         "testdata/captures/demo.jsonl",
         "--instant",
+        "--firebase-url",
+        "http://127.0.0.1:9005?ns=demo",
+        "--cup-id",
+        "2026-demo",
         "--headless",
     ])
     .expect("replay --instant should parse");
@@ -341,6 +364,11 @@ fn clap_parses_replay_and_rejects_speed_instant_conflict() {
     };
     assert!(replay_args.instant);
     assert_eq!(replay_args.speed, None);
+    assert_eq!(
+        replay_args.firebase_url.as_deref(),
+        Some("http://127.0.0.1:9005?ns=demo")
+    );
+    assert_eq!(replay_args.cup_id.as_deref(), Some("2026-demo"));
     assert!(replay_args.headless);
 
     assert!(
@@ -409,4 +437,86 @@ fn resolve_replay_speed_accepts_valid_and_rejects_invalid_values() {
     assert!(resolve_replay_speed(Some(f64::NAN), false).is_err());
     assert!(resolve_replay_speed(Some(f64::INFINITY), false).is_err());
     assert!(resolve_replay_speed(Some(2.0), true).is_err());
+}
+
+#[test]
+fn clap_parses_cup_upsert_and_publish_subcommands() {
+    let upsert = Cli::try_parse_from([
+        "vd-cli",
+        "cup",
+        "upsert-config",
+        "data/cups/2026-demo/cup-config.json",
+        "--firebase-url",
+        "http://127.0.0.1:9005?ns=demo",
+        "--config",
+        "vd-cli.toml",
+    ])
+    .expect("cup upsert-config should parse");
+    let Commands::Cup(upsert_cup) = upsert.command else {
+        panic!("expected Cup command");
+    };
+    assert_eq!(
+        upsert_cup.command,
+        CupCommand::UpsertConfig {
+            file: PathBuf::from("data/cups/2026-demo/cup-config.json"),
+            firebase_url: Some("http://127.0.0.1:9005?ns=demo".to_owned()),
+            config: Some(PathBuf::from("vd-cli.toml")),
+        }
+    );
+
+    let publish = Cli::try_parse_from([
+        "vd-cli",
+        "cup",
+        "publish-race",
+        "--cup-id",
+        "2026-demo",
+        "event-result.json",
+        "--race-slug",
+        "03-finals",
+        "--firebase-url",
+        "http://127.0.0.1:9005?ns=demo",
+    ])
+    .expect("cup publish-race should parse");
+    let Commands::Cup(publish_cup) = publish.command else {
+        panic!("expected Cup command");
+    };
+    assert_eq!(
+        publish_cup.command,
+        CupCommand::PublishRace {
+            file: PathBuf::from("event-result.json"),
+            cup_id: "2026-demo".to_owned(),
+            race_slug: Some("03-finals".to_owned()),
+            firebase_url: Some("http://127.0.0.1:9005?ns=demo".to_owned()),
+            config: None,
+        }
+    );
+}
+
+#[test]
+fn clap_parses_cup_seed_and_list_subcommands() {
+    let seed = Cli::try_parse_from(["vd-cli", "cup", "seed", "data/cups"]).expect("cup seed");
+    let Commands::Cup(seed_cup) = seed.command else {
+        panic!("expected Cup command");
+    };
+    assert_eq!(
+        seed_cup.command,
+        CupCommand::Seed {
+            cups_dir: PathBuf::from("data/cups"),
+            firebase_url: None,
+            config: None,
+        }
+    );
+
+    let list = Cli::try_parse_from(["vd-cli", "cup", "list", "--config", "vd-cli.toml"])
+        .expect("cup list");
+    let Commands::Cup(list_cup) = list.command else {
+        panic!("expected Cup command");
+    };
+    assert_eq!(
+        list_cup.command,
+        CupCommand::List {
+            firebase_url: None,
+            config: Some(PathBuf::from("vd-cli.toml")),
+        }
+    );
 }
