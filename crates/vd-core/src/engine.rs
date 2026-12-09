@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use vd_types::{
     DirectorAlert, EventConfig, EventPhase, EventResult, FinalBracketNode, FinalIndex,
-    LiveActiveHeat, LiveBracketState, LiveEventMeta, PilotTelemetry, RaceAction, UnixMicros,
-    VelocidroneEvent,
+    FinalsConfig, LiveActiveHeat, LiveBracketState, LiveEventMeta, PilotTelemetry, RaceAction,
+    UnixMicros, VelocidroneEvent,
 };
 
 use crate::bracket::seed_bump_up_bracket;
@@ -138,6 +138,11 @@ pub enum DirectorCommand {
         /// Target pilots per Final (`4..=6`).
         group_size: u8,
     },
+    /// Updates the number of heats per Final (`1..=5`) during `BracketPreview`.
+    SetHeatsPerFinal {
+        /// Heats per Final (`1..=5`).
+        heats_per_final: u8,
+    },
     /// Locks the bracket and transitions `BracketPreview` into `FinalsRunning`.
     ConfirmBracket,
     /// Accepts a `ReadyToCommit` heat, enforcing Final roster checks.
@@ -233,6 +238,9 @@ pub fn apply_command(
         DirectorCommand::ReopenTimeTrials => cmd_reopen_time_trials(&mut state, &mut output)?,
         DirectorCommand::PreviewBracket { group_size } => {
             cmd_preview_bracket(&mut state, group_size, &mut output)?;
+        }
+        DirectorCommand::SetHeatsPerFinal { heats_per_final } => {
+            cmd_set_heats_per_final(&mut state, heats_per_final, &mut output)?;
         }
         DirectorCommand::ConfirmBracket => cmd_confirm_bracket(&mut state, &mut output)?,
         DirectorCommand::CommitHeat => cmd_commit_heat(&mut state, false, false, &mut output)?,
@@ -496,24 +504,43 @@ fn cmd_reopen_time_trials(
     Ok(())
 }
 
-fn cmd_preview_bracket(
+fn reseed_bracket_preview(
     state: &mut EventState,
-    group_size: u8,
+    action: &'static str,
+    preview_cfg: FinalsConfig,
     output: &mut EngineOutput,
 ) -> Result<(), CoreError> {
     if state.phase != EventPhase::BracketPreview {
         return Err(CoreError::InvalidPhaseTransition {
             from: state.phase,
-            action: "PreviewBracket",
+            action,
         });
     }
-    let mut preview_cfg = state.config.finals.clone();
-    preview_cfg.target_group_size = group_size;
     state.finals = seed_bump_up_bracket(&state.time_trials, &preview_cfg)?;
-    state.config.finals.target_group_size = group_size;
+    state.config.finals = preview_cfg;
     output.diffs.push(StateDiff::BracketUpdated);
     output.diffs.push(StateDiff::CheckpointRequired);
     Ok(())
+}
+
+fn cmd_preview_bracket(
+    state: &mut EventState,
+    group_size: u8,
+    output: &mut EngineOutput,
+) -> Result<(), CoreError> {
+    let mut preview_cfg = state.config.finals.clone();
+    preview_cfg.target_group_size = group_size;
+    reseed_bracket_preview(state, "PreviewBracket", preview_cfg, output)
+}
+
+fn cmd_set_heats_per_final(
+    state: &mut EventState,
+    heats_per_final: u8,
+    output: &mut EngineOutput,
+) -> Result<(), CoreError> {
+    let mut preview_cfg = state.config.finals.clone();
+    preview_cfg.heats_per_final = heats_per_final;
+    reseed_bracket_preview(state, "SetHeatsPerFinal", preview_cfg, output)
 }
 
 fn cmd_confirm_bracket(state: &mut EventState, output: &mut EngineOutput) -> Result<(), CoreError> {

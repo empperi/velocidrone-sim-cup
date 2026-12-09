@@ -4,7 +4,7 @@ import { cupDatasets } from 'virtual:cup-data';
 import FinalsBracketGrid from '../components/FinalsBracketGrid.vue';
 import TimeTrialTable from '../components/TimeTrialTable.vue';
 import type { RaceArchiveEntry } from '../cup-aggregator/aggregate';
-import { formatFinalLabel, pilotRowKey } from '../viewHelpers';
+import { formatFinalLabel, pilotRowKey, podiumRankClass } from '../viewHelpers';
 
 const props = defineProps<{
   readonly raceSlug: string;
@@ -19,53 +19,61 @@ const raceEntry = computed<RaceArchiveEntry | null>(() => {
 
 <template>
   <div v-if="raceEntry !== null" data-testid="race-detail-view">
-    <section class="panel">
+    <section class="panel panel-header-card">
       <div class="panel-header">
         <div>
           <h1 class="page-title">{{ raceEntry.result.event.title }}</h1>
           <div class="muted">
             Track: {{ raceEntry.result.event.trackName }} ·
-            {{ raceEntry.result.overallStandings.length }} Pilots
+            {{ raceEntry.result.overallStandings.length }} Pilots ·
+            {{ raceEntry.result.finals.length }} Finals
           </div>
         </div>
         <RouterLink to="/" class="badge">← Cup Standings</RouterLink>
       </div>
     </section>
 
-    <section class="panel">
-      <div class="panel-header">
-        <h2 class="panel-title">Overall Event Classification</h2>
-        <span class="badge">Final Result</span>
-      </div>
+    <div class="race-detail-split">
+      <section class="panel">
+        <div class="panel-header">
+          <h2 class="panel-title">Overall Event Classification</h2>
+          <span class="badge badge-live">Final Result</span>
+        </div>
 
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Overall</th>
-              <th>Pilot</th>
-              <th class="num">TT Rank</th>
-              <th>Highest Final</th>
-              <th class="num">Final Pts</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              v-for="row in raceEntry.result.overallStandings"
-              :key="pilotRowKey(row.pilotName, row.uid)"
-            >
-              <td><strong>#{{ row.overallRank }}</strong></td>
-              <td><strong>{{ row.pilotName }}</strong></td>
-              <td class="num">#{{ row.timeTrialRank }}</td>
-              <td>{{ formatFinalLabel(row.finalReached) }}</td>
-              <td class="num">{{ row.finalPoints }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Overall</th>
+                <th>Pilot</th>
+                <th class="num">TT Rank</th>
+                <th>Highest Final</th>
+                <th class="num">Final Pts</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="row in raceEntry.result.overallStandings"
+                :key="pilotRowKey(row.pilotName, row.uid)"
+              >
+                <td>
+                  <span class="rank-pill" :class="podiumRankClass(row.overallRank)">
+                    #{{ row.overallRank }}
+                  </span>
+                </td>
+                <td><strong>{{ row.pilotName }}</strong></td>
+                <td class="num">#{{ row.timeTrialRank }}</td>
+                <td>{{ formatFinalLabel(row.finalReached) }}</td>
+                <td class="num"><strong>{{ row.finalPoints }}</strong></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
 
-    <TimeTrialTable :entries="raceEntry.result.timeTrials" />
+      <TimeTrialTable :entries="raceEntry.result.timeTrials" />
+    </div>
+
     <FinalsBracketGrid :finals="raceEntry.result.finals" />
   </div>
 

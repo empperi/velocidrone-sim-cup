@@ -1,39 +1,77 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import { formatRaceTimeMs } from '../clock';
 import type { TimeTrialEntry } from '../generated/TimeTrialEntry';
-import { formatTimeTrialMetric, pilotRowKey, sortTimeTrialEntries } from '../viewHelpers';
+import {
+  formatTimeTrialGap,
+  formatTimeTrialMetric,
+  pilotRowKey,
+  podiumRankClass,
+  sortTimeTrialEntries,
+  timeTrialTierBadge,
+} from '../viewHelpers';
 
 const props = defineProps<{
   readonly entries: readonly TimeTrialEntry[];
+  readonly collapsible?: boolean | undefined;
+  readonly defaultCollapsed?: boolean | undefined;
 }>();
 
+const userCollapsed = ref<boolean>(Boolean(props.defaultCollapsed));
+const isCollapsed = computed(() => Boolean(props.collapsible) && userCollapsed.value);
 const orderedEntries = computed(() => sortTimeTrialEntries(props.entries));
+const leader = computed(() => orderedEntries.value[0]);
+
+function toggleCollapsed(): void {
+  userCollapsed.value = !userCollapsed.value;
+}
 </script>
 
 <template>
   <section class="panel" data-testid="time-trial-panel">
-    <div class="panel-header">
-      <h2 class="panel-title">Time Trials Qualifying</h2>
-      <span class="badge">{{ orderedEntries.length }} Pilots</span>
+    <div class="panel-header" :class="{ 'panel-header-compact': isCollapsed }">
+      <div class="panel-title-group">
+        <h2 class="panel-title">Time Trials Qualifying</h2>
+        <span class="badge">{{ orderedEntries.length }} Pilots</span>
+      </div>
+      <button
+        v-if="collapsible"
+        type="button"
+        class="collapse-toggle"
+        :aria-expanded="!isCollapsed"
+        data-testid="tt-collapse-toggle"
+        @click="toggleCollapsed"
+      >
+        {{ isCollapsed ? 'Show Qualifying' : 'Hide Qualifying' }}
+      </button>
     </div>
 
-    <div class="table-wrap">
+    <div v-if="!isCollapsed" class="table-wrap">
       <table>
         <thead>
           <tr>
             <th>Rank</th>
             <th>Pilot</th>
-            <th>Qualifying Metric</th>
+            <th>Tier</th>
+            <th>Qualifying Time</th>
+            <th class="num">Gap</th>
             <th class="num">Best Lap</th>
             <th class="num">Runs</th>
           </tr>
         </thead>
         <TransitionGroup name="row-move" tag="tbody">
           <tr v-for="entry in orderedEntries" :key="pilotRowKey(entry.pilotName, entry.uid)">
-            <td><strong>#{{ entry.rank }}</strong></td>
-            <td>{{ entry.pilotName }}</td>
-            <td>{{ formatTimeTrialMetric(entry.metric) }}</td>
+            <td>
+              <span class="rank-pill" :class="podiumRankClass(entry.rank)">
+                #{{ entry.rank }}
+              </span>
+            </td>
+            <td><strong>{{ entry.pilotName }}</strong></td>
+            <td>
+              <span class="badge badge-tier">{{ timeTrialTierBadge(entry.metric) }}</span>
+            </td>
+            <td class="num-inline">{{ formatTimeTrialMetric(entry.metric) }}</td>
+            <td class="num muted">{{ formatTimeTrialGap(leader, entry) }}</td>
             <td class="num">
               {{ entry.bestLapMs !== null ? formatRaceTimeMs(entry.bestLapMs) : '--' }}
             </td>

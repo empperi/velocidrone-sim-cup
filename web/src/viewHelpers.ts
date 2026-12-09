@@ -3,9 +3,63 @@ import type { ActivePilotProgress } from './generated/ActivePilotProgress';
 import type { EventPhase } from './generated/EventPhase';
 import type { FinalBracketNode } from './generated/FinalBracketNode';
 import type { FinalPilotStanding } from './generated/FinalPilotStanding';
+import type { LiveActiveHeat } from './generated/LiveActiveHeat';
 import type { PilotUid } from './generated/PilotUid';
 import type { TimeTrialEntry } from './generated/TimeTrialEntry';
 import type { TimeTrialMetric } from './generated/TimeTrialMetric';
+
+/** Kind of lap-completion animation triggered for an active pilot row. */
+export type LapCompletionKind = 'lap' | 'finish';
+
+/**
+ * Normalizes Velocidrone color strings (such as bare `"FFA300"`) into valid CSS colors.
+ */
+export function normalizePilotColor(raw: string): string {
+  const trimmed = raw.trim();
+  if (/^[0-9a-fA-F]{6}$/.test(trimmed) || /^[0-9a-fA-F]{3}$/.test(trimmed)) {
+    return `#${trimmed}`;
+  }
+  if (/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(trimmed)) {
+    return trimmed;
+  }
+  if (trimmed.startsWith('rgb(') || trimmed.startsWith('hsl(')) {
+    return trimmed;
+  }
+  return '#22d3ee';
+}
+
+function classifyPilotTransition(
+  prev: ActivePilotProgress | undefined,
+  curr: ActivePilotProgress,
+): LapCompletionKind | null {
+  if (prev === undefined) {
+    return null;
+  }
+  if (!prev.finished && curr.finished) {
+    return 'finish';
+  }
+  if (curr.lap > prev.lap) {
+    return 'lap';
+  }
+  return null;
+}
+
+/**
+ * Returns a map of pilot row keys that just completed a full lap or finished the heat.
+ */
+export function detectLapCompletions(
+  previous: readonly ActivePilotProgress[],
+  current: readonly ActivePilotProgress[],
+): ReadonlyMap<string, LapCompletionKind> {
+  const prevByKey = new Map(previous.map((pilot) => [pilotRowKey(pilot.pilotName, pilot.uid), pilot]));
+  const pairs = current
+    .map((pilot): readonly [string, LapCompletionKind | null] => {
+      const key = pilotRowKey(pilot.pilotName, pilot.uid);
+      return [key, classifyPilotTransition(prevByKey.get(key), pilot)];
+    })
+    .filter((pair): pair is readonly [string, LapCompletionKind] => pair[1] !== null);
+  return new Map(pairs);
+}
 
 /**
  * Formats an {@link EventPhase} enum value for UI display badges.
@@ -22,6 +76,25 @@ export function formatEventPhase(phase: EventPhase): string {
       return 'Finals Running';
     case 'eventCompleted':
       return 'Event Completed';
+  }
+}
+
+/**
+ * Maps an {@link EventPhase} to its 0..4 step index on the live progress stepper.
+ */
+export function eventPhaseStepIndex(phase: EventPhase | null): number {
+  switch (phase) {
+    case 'lobbySetup':
+    case null:
+      return 0;
+    case 'timeTrials':
+      return 1;
+    case 'bracketPreview':
+      return 2;
+    case 'finalsRunning':
+      return 3;
+    case 'eventCompleted':
+      return 4;
   }
 }
 
@@ -53,10 +126,203 @@ export function formatTimeTrialMetric(metric: TimeTrialMetric): string {
 }
 
 /**
+ * Returns a short badge label representing the qualifying {@link TimeTrialMetric} tier.
+ */
+export function timeTrialTierBadge(metric: TimeTrialMetric): string {
+  switch (metric.kind) {
+    case 'threeConsecutive':
+      return '3-LAP';
+    case 'twoConsecutive':
+      return '2-LAP';
+    case 'singleLap':
+      return '1-LAP';
+    case 'furthestGate':
+      return 'GATE';
+  }
+}
+
+function timeTrialMetricMs(metric: TimeTrialMetric): number | null {
+  switch (metric.kind) {
+    case 'threeConsecutive':
+    case 'twoConsecutive':
+      return metric.totalMs;
+    case 'singleLap':
+      return metric.bestLapMs;
+    case 'furthestGate':
+      return null;
+  }
+}
+
+/**
+ * Formats the time gap from the Time Trial leader (`P1`) when sharing the same metric tier.
+ */
+export function formatTimeTrialGap(
+  leader: TimeTrialEntry | undefined,
+  entry: TimeTrialEntry,
+): string {
+  if (leader === undefined || entry.rank <= 1) {
+    return 'P1';
+  }
+  if (leader.metric.kind !== entry.metric.kind) {
+    return '--';
+  }
+  const leaderMs = timeTrialMetricMs(leader.metric);
+  const entryMs = timeTrialMetricMs(entry.metric);
+  if (leaderMs !== null && entryMs !== null && entryMs >= leaderMs) {
+    return `+${formatRaceTimeMs(entryMs - leaderMs)}`;
+  }
+  return '--';
+}
+
+/**
+ * Builds the `(lap, gate)` key used to store and look up gate split timestamps.
+ */
+export function gateSplitKey(lap: number, gate: number): string {
+  return `${lap}:${gate}`;
+}
+
+function computeMergedSplit(
+  existing: ReadonlyMap<string, number>,
+  pilot: ActivePilotProgress,
+): readonly [string, number] | null {
+  if (pilot.timeMs <= 0 || (pilot.lap === 0 && pilot.gate === 0)) {
+    return null;
+  }
+  const key = gateSplitKey(pilot.lap, pilot.gate);
+  const prev = existing.get(key);
+  const best = prev === undefined ? pilot.timeMs : Math.min(prev, pilot.timeMs);
+  return [key, best];
+}
+
+/**
+ * Records the race leader's earliest positive heat timestamp at each `(lap, gate)`.
+ */
+export function recordGateSplits(
+  existing: ReadonlyMap<string, number>,
+  pilots: readonly ActivePilotProgress[],
+): ReadonlyMap<string, number> {
+  const leader = sortActivePilots(pilots)[0];
+  if (leader === undefined) {
+    return existing;
+  }
+  const entry = computeMergedSplit(existing, leader);
+  if (entry === null) {
+    return existing;
+  }
+  const next = new Map(existing);
+  next.set(entry[0], entry[1]);
+  return next;
+}
+
+/**
+ * Computes full laps behind the leader using both lap and current gate progress.
+ */
+export function computeLapsBehind(
+  leader: ActivePilotProgress,
+  pilot: ActivePilotProgress,
+): number {
+  const lapDiff = leader.lap - pilot.lap;
+  if (lapDiff >= 2) {
+    return leader.gate >= pilot.gate ? lapDiff : lapDiff - 1;
+  }
+  if (lapDiff === 1 && leader.gate >= pilot.gate) {
+    return 1;
+  }
+  return 0;
+}
+
+function lookupSplitGap(
+  pilot: ActivePilotProgress,
+  gateSplits: ReadonlyMap<string, number> | undefined,
+): string | null {
+  if (gateSplits === undefined) {
+    return null;
+  }
+  const splitMs = gateSplits.get(gateSplitKey(pilot.lap, pilot.gate));
+  if (splitMs !== undefined && pilot.timeMs >= splitMs) {
+    return `+${formatRaceTimeMs(pilot.timeMs - splitMs)}`;
+  }
+  return null;
+}
+
+/**
+ * Formats the live interval gap between `leader` and `pilot` in an active heat.
+ */
+export function formatHeatGap(
+  leader: ActivePilotProgress | undefined,
+  pilot: ActivePilotProgress,
+  gateSplits?: ReadonlyMap<string, number>,
+): string {
+  if (leader === undefined || pilot.position <= 1) {
+    return 'LEADER';
+  }
+  const lapsBehind = computeLapsBehind(leader, pilot);
+  if (lapsBehind >= 1) {
+    return `+${lapsBehind}L`;
+  }
+  const splitGap = lookupSplitGap(pilot, gateSplits);
+  if (splitGap !== null) {
+    return splitGap;
+  }
+  if (leader.lap === pilot.lap && pilot.timeMs >= leader.timeMs) {
+    return `+${formatRaceTimeMs(pilot.timeMs - leader.timeMs)}`;
+  }
+  return '--';
+}
+
+/**
+ * Resolves the active Final index during `finalsRunning`, or `null` outside Finals.
+ */
+export function resolveActiveFinalIndex(
+  activeHeat: LiveActiveHeat | null,
+  finals: readonly FinalBracketNode[],
+  phase: EventPhase | null,
+): number | null {
+  if (phase !== 'finalsRunning') {
+    return null;
+  }
+  const unfinished = finals.filter((node) => !node.completed);
+  if (unfinished.length === 0) {
+    return null;
+  }
+  const preferred = activeHeat?.finalIndex ?? null;
+  if (preferred !== null && unfinished.some((node) => node.finalIndex === preferred)) {
+    return preferred;
+  }
+  return unfinished.reduce((maxIdx, node) => Math.max(maxIdx, node.finalIndex), -1);
+}
+
+/**
+ * Returns the CSS podium medallion class (`rank-1`..`rank-3`) for `rank`, or `''`.
+ */
+export function podiumRankClass(rank: number): string {
+  if (rank === 1) {
+    return 'rank-1';
+  }
+  if (rank === 2) {
+    return 'rank-2';
+  }
+  if (rank === 3) {
+    return 'rank-3';
+  }
+  return '';
+}
+
+/**
  * Builds a stable `<TransitionGroup>` row key for a pilot.
  */
 export function pilotRowKey(pilotName: string, uid: PilotUid | null): string {
   return uid !== null ? `uid-${uid}` : `name-${pilotName}`;
+}
+
+function compareCodePoint(a: string, b: string): number {
+  if (a < b) {
+    return -1;
+  }
+  if (a > b) {
+    return 1;
+  }
+  return 0;
 }
 
 /**
@@ -65,7 +331,9 @@ export function pilotRowKey(pilotName: string, uid: PilotUid | null): string {
 export function sortActivePilots(
   pilots: readonly ActivePilotProgress[],
 ): readonly ActivePilotProgress[] {
-  return pilots.toSorted((a, b) => a.position - b.position);
+  return pilots.toSorted(
+    (a, b) => a.position - b.position || compareCodePoint(a.pilotName, b.pilotName),
+  );
 }
 
 /**

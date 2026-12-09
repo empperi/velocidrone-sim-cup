@@ -1,5 +1,5 @@
 import { mount } from '@vue/test-utils';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { FakeRaceFeedAdapter } from '../src/adapters/fakeAdapter';
 import { computeCupStandings, type RaceArchiveEntry } from '../src/cup-aggregator/aggregate';
 import type { CupConfig } from '../src/generated/CupConfig';
@@ -250,5 +250,329 @@ describe('LiveRaceView', () => {
     expect(wrapper.find('[data-testid="live-offline"]').text()).toContain(
       'Event Offline — View Latest Cup Standings',
     );
+  });
+
+  it('normalizes pilot color swatches and triggers lap/finish visual effects', async () => {
+    const adapter = new FakeRaceFeedAdapter();
+    const wrapper = mount(LiveRaceView, {
+      ...ROUTER_STUB,
+      props: { adapter },
+    });
+
+    adapter.emitConnectionChange(true);
+    adapter.emitMeta({
+      eventId: '04-lap',
+      title: 'Lap Effect Cup',
+      trackName: 'Arena',
+      phase: 'timeTrials',
+      active: true,
+      updatedAt: 1_000,
+    });
+    adapter.emitActiveHeat({
+      finalIndex: null,
+      heatNumber: 1,
+      phase: 'timeTrials',
+      countdown: null,
+      raceActive: true,
+      pilots: [
+        {
+          pilotName: 'VortexFPV',
+          uid: 1001,
+          position: 1,
+          lap: 1,
+          gate: 8,
+          timeMs: 14_000,
+          finished: false,
+          colour: 'FFA300',
+        },
+      ],
+      updatedAt: 1_000,
+    });
+    await wrapper.vm.$nextTick();
+
+    const swatchStyle = wrapper.find('.pilot-swatch').attributes('style') ?? '';
+    expect(swatchStyle.includes('#FFA300') || swatchStyle.includes('rgb(255, 163, 0)')).toBe(true);
+    expect(wrapper.find('[data-lap-flash]').exists()).toBe(false);
+
+    adapter.emitActiveHeat({
+      finalIndex: null,
+      heatNumber: 1,
+      phase: 'timeTrials',
+      countdown: null,
+      raceActive: true,
+      pilots: [
+        {
+          pilotName: 'VortexFPV',
+          uid: 1001,
+          position: 1,
+          lap: 2,
+          gate: 1,
+          timeMs: 16_200,
+          finished: false,
+          colour: 'FFA300',
+        },
+      ],
+      updatedAt: 2_000,
+    });
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.find('[data-lap-flash="lap"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="active-heat-panel"]').text()).toContain('+LAP');
+
+    adapter.emitActiveHeat({
+      finalIndex: null,
+      heatNumber: 1,
+      phase: 'timeTrials',
+      countdown: null,
+      raceActive: true,
+      pilots: [
+        {
+          pilotName: 'VortexFPV',
+          uid: 1001,
+          position: 1,
+          lap: 3,
+          gate: 12,
+          timeMs: 48_000,
+          finished: true,
+          colour: 'FFA300',
+        },
+      ],
+      updatedAt: 3_000,
+    });
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.find('[data-lap-flash="finish"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="active-heat-panel"]').text()).toContain('FINISH!');
+  });
+
+  it('shows staging lineup, distinct Final card states, cutline, and collapsible TT during Finals', async () => {
+    const adapter = new FakeRaceFeedAdapter();
+    const wrapper = mount(LiveRaceView, {
+      ...ROUTER_STUB,
+      props: { adapter },
+    });
+
+    adapter.emitConnectionChange(true);
+    adapter.emitMeta({
+      eventId: '05-finals',
+      title: 'Bump-Up Finals',
+      trackName: 'Stadium GP',
+      phase: 'finalsRunning',
+      active: true,
+      updatedAt: 5_000,
+    });
+    adapter.emitBracket({
+      timeTrials: RACE_ONE.result.timeTrials,
+      finals: [
+        {
+          finalIndex: 0,
+          label: 'A-Final',
+          heatsTotal: 3,
+          heatsCompleted: 0,
+          advanceCount: 0,
+          completed: false,
+          standings: [
+            {
+              pilotName: 'VortexFPV',
+              uid: 1001,
+              timeTrialRank: 1,
+              origin: 'directSeed',
+              heatResults: [],
+              totalPoints: 0,
+              rankInFinal: 1,
+              advanced: false,
+            },
+          ],
+        },
+        {
+          finalIndex: 1,
+          label: 'B-Final',
+          heatsTotal: 2,
+          heatsCompleted: 0,
+          advanceCount: 1,
+          completed: false,
+          standings: [
+            {
+              pilotName: 'ApexDrone',
+              uid: 1002,
+              timeTrialRank: 2,
+              origin: 'directSeed',
+              heatResults: [],
+              totalPoints: 0,
+              rankInFinal: 1,
+              advanced: false,
+            },
+            {
+              pilotName: 'NovaFPV',
+              uid: 1003,
+              timeTrialRank: 3,
+              origin: 'directSeed',
+              heatResults: [],
+              totalPoints: 0,
+              rankInFinal: 2,
+              advanced: false,
+            },
+          ],
+        },
+      ],
+      updatedAt: 5_000,
+    });
+    adapter.emitActiveHeat({
+      finalIndex: 1,
+      heatNumber: 1,
+      phase: 'finalsRunning',
+      countdown: null,
+      raceActive: false,
+      pilots: [],
+      updatedAt: 5_000,
+    });
+    await wrapper.vm.$nextTick();
+
+    const lineup = wrapper.find('[data-testid="staging-lineup-panel"]');
+    expect(lineup.exists()).toBe(true);
+    expect(lineup.text()).toContain('B-Final Heat 1/2');
+    expect(lineup.text()).toContain('ApexDrone');
+    expect(lineup.text()).toContain('NovaFPV');
+
+    const cards = wrapper.findAll('[data-final-state]');
+    expect(cards.map((c) => c.attributes('data-final-state'))).toEqual(['upcoming', 'active']);
+    expect(wrapper.find('[data-testid="finals-bracket-panel"]').text()).toContain('Top 1 advance');
+
+    // Finals Bracket renders above Time Trials, and Time Trials starts collapsed.
+    const html = wrapper.html();
+    expect(html.indexOf('data-testid="finals-bracket-panel"')).toBeLessThan(
+      html.indexOf('data-testid="time-trial-panel"'),
+    );
+    expect(wrapper.find('[data-testid="time-trial-panel"] table').exists()).toBe(false);
+
+    await wrapper.find('[data-testid="tt-collapse-toggle"]').trigger('click');
+    expect(wrapper.find('[data-testid="time-trial-panel"] table').exists()).toBe(true);
+  });
+
+  it('retains gate-split gap after leader advances and holds transient gaps for 2.5s', async () => {
+    vi.useFakeTimers();
+    try {
+      const adapter = new FakeRaceFeedAdapter();
+      const wrapper = mount(LiveRaceView, {
+        ...ROUTER_STUB,
+        props: { adapter },
+      });
+
+      adapter.emitConnectionChange(true);
+      adapter.emitMeta({
+        eventId: '06-gap',
+        title: 'Gap Hold Cup',
+        trackName: 'Arena',
+        phase: 'timeTrials',
+        active: true,
+        updatedAt: 1_000,
+      });
+      adapter.emitActiveHeat({
+        finalIndex: null,
+        heatNumber: 1,
+        phase: 'timeTrials',
+        countdown: null,
+        raceActive: true,
+        pilots: [
+          {
+            pilotName: 'VortexFPV',
+            uid: 1001,
+            position: 1,
+            lap: 1,
+            gate: 4,
+            timeMs: 5_000,
+            finished: false,
+            colour: 'FFA300',
+          },
+          {
+            pilotName: 'ApexDrone',
+            uid: 1002,
+            position: 2,
+            lap: 1,
+            gate: 4,
+            timeMs: 5_250,
+            finished: false,
+            colour: '00D4FF',
+          },
+        ],
+        updatedAt: 1_000,
+      });
+      await wrapper.vm.$nextTick();
+      expect(wrapper.find('[data-testid="active-heat-panel"]').text()).toContain('+0.250s');
+
+      // Leader advances to Gate 5; P2 stays on Gate 4 -> split gap remains +0.250s.
+      adapter.emitActiveHeat({
+        finalIndex: null,
+        heatNumber: 1,
+        phase: 'timeTrials',
+        countdown: null,
+        raceActive: true,
+        pilots: [
+          {
+            pilotName: 'VortexFPV',
+            uid: 1001,
+            position: 1,
+            lap: 1,
+            gate: 5,
+            timeMs: 6_100,
+            finished: false,
+            colour: 'FFA300',
+          },
+          {
+            pilotName: 'ApexDrone',
+            uid: 1002,
+            position: 2,
+            lap: 1,
+            gate: 4,
+            timeMs: 5_250,
+            finished: false,
+            colour: '00D4FF',
+          },
+        ],
+        updatedAt: 2_000,
+      });
+      await wrapper.vm.$nextTick();
+      expect(wrapper.find('[data-testid="active-heat-panel"]').text()).toContain('+0.250s');
+
+      // P2 enters Gate 6 (faster/unseen split -> '--' raw): previous +0.250s is held for 2.5s.
+      adapter.emitActiveHeat({
+        finalIndex: null,
+        heatNumber: 1,
+        phase: 'timeTrials',
+        countdown: null,
+        raceActive: true,
+        pilots: [
+          {
+            pilotName: 'VortexFPV',
+            uid: 1001,
+            position: 1,
+            lap: 1,
+            gate: 6,
+            timeMs: 7_200,
+            finished: false,
+            colour: 'FFA300',
+          },
+          {
+            pilotName: 'ApexDrone',
+            uid: 1002,
+            position: 2,
+            lap: 1,
+            gate: 6,
+            timeMs: 7_100,
+            finished: false,
+            colour: '00D4FF',
+          },
+        ],
+        updatedAt: 3_000,
+      });
+      await wrapper.vm.$nextTick();
+      expect(wrapper.find('[data-testid="active-heat-panel"]').text()).toContain('+0.250s');
+
+      vi.advanceTimersByTime(2_600);
+      await wrapper.vm.$nextTick();
+      expect(wrapper.find('[data-testid="active-heat-panel"]').text()).not.toContain('+0.250s');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

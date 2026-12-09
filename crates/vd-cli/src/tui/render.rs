@@ -5,14 +5,14 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, Wrap};
-use vd_core::{EventState, HeatLifecycle, PilotHeatState};
+use vd_core::{EventState, HeatLifecycle, PilotHeatState, compute_final_sizes};
 use vd_types::{
-    DirectorAlert, EventPhase, FinalBracketNode, FinalPilotStanding, RaceTimeMs, TimeTrialEntry,
-    TimeTrialMetric,
+    DirectorAlert, EventPhase, FinalBracketNode, FinalPilotStanding, FinalSlotOrigin, RaceTimeMs,
+    TimeTrialEntry, TimeTrialMetric,
 };
 
 use crate::session::{ConnectionStatus, SessionSnapshot};
-use crate::tui::state::{ActiveModal, PendingAction, TuiUiState, hotkey_hints};
+use crate::tui::state::{ActiveModal, PendingAction, TuiUiState};
 
 const MAX_DISPLAY_LOGS: usize = 8;
 const MAX_DISPLAY_ALERTS: usize = 4;
@@ -22,17 +22,13 @@ const MAX_DISPLAY_ALERTS: usize = 4;
 pub struct TuiRenderModel<'a> {
     /// Latest immutable session snapshot from the async runner.
     pub snapshot: &'a SessionSnapshot,
-    /// Current pure TUI modal and banner state.
+    /// Current pure TUI modal, banner, and scroll state.
     pub ui: &'a TuiUiState,
 }
 
 /// Renders the entire Race Director TUI into `frame`.
 pub fn render_tui(frame: &mut Frame<'_>, model: &TuiRenderModel<'_>) {
-    let footer_height = if model.ui.status_banner.is_some() {
-        4
-    } else {
-        3
-    };
+    let footer_height = compute_footer_height(frame.area(), model);
     let [top, body, footer] = Layout::vertical([
         Constraint::Length(3),
         Constraint::Min(8),
@@ -41,32 +37,45 @@ pub fn render_tui(frame: &mut Frame<'_>, model: &TuiRenderModel<'_>) {
     .areas(frame.area());
 
     render_status_bar(frame, top, model.snapshot);
-    render_body(frame, body, model.snapshot);
+    render_body(frame, body, model);
     render_footer(frame, footer, model);
     render_modal(frame, model);
 }
 
+fn compute_footer_height(area: Rect, model: &TuiRenderModel<'_>) -> u16 {
+    let inner_width = area.width.saturating_sub(2).max(1);
+    let hints_len = footer_hotkey_line(&model.snapshot.state).width();
+    let hints_width = u16::try_from(hints_len).unwrap_or(u16::MAX);
+    let hints_rows = hints_width.div_ceil(inner_width).max(1);
+    let banner_rows = model.ui.status_banner.as_deref().map_or(0_u16, |banner| {
+        let len = banner.chars().count().saturating_add(1);
+        let bw = u16::try_from(len).unwrap_or(u16::MAX);
+        bw.div_ceil(inner_width).max(1)
+    });
+    2_u16
+        .saturating_add(hints_rows)
+        .saturating_add(banner_rows)
+        .min(6)
+}
+
 fn render_status_bar(frame: &mut Frame<'_>, area: Rect, snapshot: &SessionSnapshot) {
     let (conn_label, conn_color) = connection_badge(&snapshot.connection);
+    let (phase_label, phase_style) = phase_badge(snapshot.state.phase);
     let sink_label = if snapshot.firebase_enabled {
         "RTDB + LOCAL"
     } else {
         "LOCAL ONLY"
     };
+    let pilot_count = snapshot.state.time_trials.len();
     let line = Line::from(vec![
         Span::styled(
             format!(" {conn_label} "),
             Style::default().fg(conn_color).add_modifier(Modifier::BOLD),
         ),
         Span::raw(" | "),
-        Span::styled(
-            format!("Phase: {:?}", snapshot.state.phase),
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ),
+        Span::styled(phase_label, phase_style),
         Span::raw(format!(
-            " | WS: http://{} | Sink: {sink_label} | Track: {}",
+            " | {pilot_count} pilots | WS: http://{} | Sink: {sink_label} | Track: {}",
             snapshot.local_ws_addr, snapshot.state.config.track_name
         )),
     ]);
@@ -81,6 +90,46 @@ fn render_status_bar(frame: &mut Frame<'_>, area: Rect, snapshot: &SessionSnapsh
     frame.render_widget(widget, area);
 }
 
+fn phase_badge(phase: EventPhase) -> (&'static str, Style) {
+    match phase {
+        EventPhase::LobbySetup => (
+            " LOBBY SETUP ",
+            Style::default()
+                .fg(Color::White)
+                .bg(Color::DarkGray)
+                .add_modifier(Modifier::BOLD),
+        ),
+        EventPhase::TimeTrials => (
+            " TIME TRIALS ",
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ),
+        EventPhase::BracketPreview => (
+            " BRACKET PREVIEW ",
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ),
+        EventPhase::FinalsRunning => (
+            " FINALS ",
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+        ),
+        EventPhase::EventCompleted => (
+            " COMPLETED ",
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Magenta)
+                .add_modifier(Modifier::BOLD),
+        ),
+    }
+}
+
 fn connection_badge(status: &ConnectionStatus) -> (String, Color) {
     match status {
         ConnectionStatus::Connected(addr) => (format!("CONNECTED {addr}"), Color::Green),
@@ -90,30 +139,122 @@ fn connection_badge(status: &ConnectionStatus) -> (String, Color) {
     }
 }
 
-fn render_body(frame: &mut Frame<'_>, area: Rect, snapshot: &SessionSnapshot) {
+fn render_body(frame: &mut Frame<'_>, area: Rect, model: &TuiRenderModel<'_>) {
     let [left, right] =
         Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)]).areas(area);
-    render_left_pane(frame, left, &snapshot.state);
-    render_right_pane(frame, right, snapshot);
+    render_left_pane(frame, left, model);
+    render_right_pane(frame, right, model);
 }
 
-fn render_left_pane(frame: &mut Frame<'_>, area: Rect, state: &EventState) {
+fn render_left_pane(frame: &mut Frame<'_>, area: Rect, model: &TuiRenderModel<'_>) {
     let [heat_area, standings_area] =
         Layout::vertical([Constraint::Percentage(45), Constraint::Percentage(55)]).areas(area);
-    render_active_heat(frame, heat_area, state);
-    render_standings(frame, standings_area, state);
+    render_active_heat(frame, heat_area, model.snapshot);
+    render_standings(
+        frame,
+        standings_area,
+        &model.snapshot.state,
+        model.ui.standings_scroll,
+    );
 }
 
-fn render_active_heat(frame: &mut Frame<'_>, area: Rect, state: &EventState) {
+fn render_active_heat(frame: &mut Frame<'_>, area: Rect, snapshot: &SessionSnapshot) {
+    let state = &snapshot.state;
+    let border_color = active_heat_border_color(snapshot);
+    if state.phase == EventPhase::FinalsRunning && state.heat_tracker.pilots.is_empty() {
+        render_call_to_grid(frame, area, state, border_color);
+        return;
+    }
+    render_live_heat_table(frame, area, state, border_color);
+}
+
+fn active_heat_border_color(snapshot: &SessionSnapshot) -> Color {
+    let has_mismatch = snapshot
+        .alerts
+        .iter()
+        .any(|a| matches!(a, DirectorAlert::RosterMismatch { .. }));
+    if has_mismatch {
+        return Color::Red;
+    }
+    match snapshot.state.heat_tracker.lifecycle {
+        HeatLifecycle::ReadyToCommit => Color::Green,
+        HeatLifecycle::Countdown(_) => Color::Yellow,
+        HeatLifecycle::Running => Color::Cyan,
+        HeatLifecycle::Aborted => Color::Red,
+        HeatLifecycle::Idle => Color::DarkGray,
+    }
+}
+
+fn render_call_to_grid(frame: &mut Frame<'_>, area: Rect, state: &EventState, border_color: Color) {
+    let Some(node) = state.active_final() else {
+        render_live_heat_table(frame, area, state, border_color);
+        return;
+    };
+    let rows = node.standings.iter().map(call_to_grid_row);
+    let header = Row::new(["Seed", "Pilot", "TT", "Pts", "Origin"]).style(
+        Style::default()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD),
+    );
+    let widths = [
+        Constraint::Length(5),
+        Constraint::Min(16),
+        Constraint::Length(6),
+        Constraint::Length(6),
+        Constraint::Length(9),
+    ];
+    let title = format!(
+        " UP NEXT - CALL TO GRID: {} Heat {}/{} ",
+        node.label,
+        state.current_heat_number(),
+        node.heats_total
+    );
+    let table = Table::new(rows, widths).header(header).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(Color::Cyan))
+            .title(title),
+    );
+    frame.render_widget(table, area);
+}
+
+fn call_to_grid_row(row: &FinalPilotStanding) -> Row<'static> {
+    let origin_cell = match row.origin {
+        FinalSlotOrigin::BumpUp => Cell::from("BUMP-UP").style(
+            Style::default()
+                .fg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+        ),
+        FinalSlotOrigin::DirectSeed => {
+            Cell::from("DIRECT").style(Style::default().fg(Color::DarkGray))
+        }
+    };
+    Row::new([
+        Cell::from(format!("#{}", row.rank_in_final)),
+        Cell::from(row.pilot_name.clone()),
+        Cell::from(format!("#{}", row.time_trial_rank)),
+        Cell::from(row.total_points.to_string()),
+        origin_cell,
+    ])
+}
+
+fn render_live_heat_table(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &EventState,
+    border_color: Color,
+) {
     let mut pilots: Vec<&PilotHeatState> = state.heat_tracker.pilots.values().collect();
     pilots.sort_by(|a, b| {
         a.position
             .cmp(&b.position)
             .then_with(|| a.pilot_name.cmp(&b.pilot_name))
     });
-
-    let rows = pilots.into_iter().map(active_heat_row);
-    let header = Row::new(["Pos", "Pilot", "Lap", "Gate", "Time", "Status"]).style(
+    let leader = pilots.first().copied();
+    let rows = pilots
+        .into_iter()
+        .map(|pilot| active_heat_row(leader, pilot));
+    let header = Row::new(["Pos", "Pilot", "Lap", "Gate", "Time", "Gap", "Status"]).style(
         Style::default()
             .fg(Color::Yellow)
             .add_modifier(Modifier::BOLD),
@@ -123,27 +264,73 @@ fn render_active_heat(frame: &mut Frame<'_>, area: Rect, state: &EventState) {
         Constraint::Min(14),
         Constraint::Length(5),
         Constraint::Length(6),
-        Constraint::Length(11),
-        Constraint::Length(8),
+        Constraint::Length(10),
+        Constraint::Length(10),
+        Constraint::Length(6),
     ];
     let table = Table::new(rows, widths).header(header).block(
         Block::default()
             .borders(Borders::ALL)
+            .border_style(Style::default().fg(border_color))
             .title(active_heat_title(state)),
     );
     frame.render_widget(table, area);
 }
 
-fn active_heat_row(pilot: &PilotHeatState) -> Row<'static> {
-    let status = if pilot.finished { "FIN" } else { "RUN" };
+fn active_heat_row(leader: Option<&PilotHeatState>, pilot: &PilotHeatState) -> Row<'static> {
+    let pos_style = podium_style(pilot.position);
+    let status_cell = if pilot.finished {
+        Cell::from("FIN").style(
+            Style::default()
+                .fg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+        )
+    } else {
+        Cell::from("RUN").style(Style::default().fg(Color::Cyan))
+    };
     Row::new([
-        Cell::from(pilot.position.to_string()),
-        Cell::from(pilot.pilot_name.clone()),
+        Cell::from(format!("P{}", pilot.position)).style(pos_style),
+        Cell::from(pilot.pilot_name.clone()).style(pos_style),
         Cell::from(pilot.last_lap.to_string()),
         Cell::from(pilot.last_gate.to_string()),
         Cell::from(format_race_time(pilot.last_time_ms)),
-        Cell::from(status),
+        Cell::from(format_tui_gap(leader, pilot)),
+        status_cell,
     ])
+}
+
+fn podium_style(position: u32) -> Style {
+    match position {
+        1 => Style::default()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD),
+        2 => Style::default()
+            .fg(Color::White)
+            .add_modifier(Modifier::BOLD),
+        3 => Style::default().fg(Color::Cyan),
+        _ => Style::default(),
+    }
+}
+
+fn format_tui_gap(leader: Option<&PilotHeatState>, pilot: &PilotHeatState) -> String {
+    let Some(first) = leader else {
+        return "-".to_owned();
+    };
+    if pilot.position <= 1 || std::ptr::eq(first, pilot) {
+        return "LEADER".to_owned();
+    }
+    if first.last_lap > pilot.last_lap {
+        return format!("+{}L", first.last_lap - pilot.last_lap);
+    }
+    let lead_ms = first.last_time_ms.as_millis();
+    let pilot_ms = pilot.last_time_ms.as_millis();
+    if pilot_ms >= lead_ms {
+        return format!(
+            "+{}",
+            format_race_time(RaceTimeMs::from_millis(pilot_ms - lead_ms))
+        );
+    }
+    "-".to_owned()
 }
 
 fn active_heat_title(state: &EventState) -> String {
@@ -174,24 +361,53 @@ fn format_lifecycle(lifecycle: HeatLifecycle) -> String {
         HeatLifecycle::Idle => "Idle".to_owned(),
         HeatLifecycle::Countdown(n) => format!("Countdown {n}"),
         HeatLifecycle::Running => "Running".to_owned(),
-        HeatLifecycle::ReadyToCommit => "ReadyToCommit".to_owned(),
+        HeatLifecycle::ReadyToCommit => "READY TO COMMIT - PRESS [Space]".to_owned(),
         HeatLifecycle::Aborted => "Aborted".to_owned(),
     }
 }
 
-fn render_standings(frame: &mut Frame<'_>, area: Rect, state: &EventState) {
+fn visible_window<T>(items: &[T], scroll: usize, visible_rows: usize) -> (usize, usize) {
+    if items.is_empty() || visible_rows == 0 {
+        return (0, 0);
+    }
+    let max_start = items.len().saturating_sub(visible_rows);
+    let start = scroll.min(max_start);
+    let end = (start + visible_rows).min(items.len());
+    (start, end)
+}
+
+fn scroll_suffix(total: usize, start: usize, end: usize, hint: &str) -> String {
+    if end.saturating_sub(start) >= total || total == 0 {
+        return String::new();
+    }
+    format!(" (rows {}-{} of {total} {hint})", start + 1, end)
+}
+
+fn render_standings(frame: &mut Frame<'_>, area: Rect, state: &EventState, scroll: usize) {
     match state.phase {
         EventPhase::FinalsRunning | EventPhase::EventCompleted => {
-            render_final_standings(frame, area, state);
+            render_final_standings(frame, area, state, scroll);
         }
         EventPhase::LobbySetup | EventPhase::TimeTrials | EventPhase::BracketPreview => {
-            render_time_trial_standings(frame, area, &state.time_trials);
+            render_time_trial_standings(frame, area, &state.time_trials, scroll);
         }
     }
 }
 
-fn render_time_trial_standings(frame: &mut Frame<'_>, area: Rect, entries: &[TimeTrialEntry]) {
-    let rows = entries.iter().map(time_trial_row);
+fn render_time_trial_standings(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    entries: &[TimeTrialEntry],
+    scroll: usize,
+) {
+    let visible_rows = usize::from(area.height.saturating_sub(3));
+    let (start, end) = visible_window(entries, scroll, visible_rows);
+    let rows = entries
+        .get(start..end)
+        .unwrap_or(&[])
+        .iter()
+        .map(time_trial_row);
+    let suffix = scroll_suffix(entries.len(), start, end, "Up/Dn");
     let header = Row::new(["Rank", "Pilot", "Metric", "Best Lap", "Runs"]).style(
         Style::default()
             .fg(Color::Cyan)
@@ -207,7 +423,7 @@ fn render_time_trial_standings(frame: &mut Frame<'_>, area: Rect, entries: &[Tim
     let table = Table::new(rows, widths).header(header).block(
         Block::default()
             .borders(Borders::ALL)
-            .title(" Time Trial Standings "),
+            .title(format!(" Time Trial Standings{suffix} ")),
     );
     frame.render_widget(table, area);
 }
@@ -216,23 +432,31 @@ fn time_trial_row(entry: &TimeTrialEntry) -> Row<'static> {
     let best_lap = entry
         .best_lap_ms
         .map_or_else(|| "-".to_owned(), format_race_time);
+    let style = podium_style(entry.rank);
     Row::new([
-        Cell::from(entry.rank.to_string()),
-        Cell::from(entry.pilot_name.clone()),
+        Cell::from(format!("#{}", entry.rank)).style(style),
+        Cell::from(entry.pilot_name.clone()).style(style),
         Cell::from(format_tt_metric(entry.metric)),
         Cell::from(best_lap),
         Cell::from(entry.runs_count.to_string()),
     ])
 }
 
-fn render_final_standings(frame: &mut Frame<'_>, area: Rect, state: &EventState) {
+fn render_final_standings(frame: &mut Frame<'_>, area: Rect, state: &EventState, scroll: usize) {
     let active = state.active_final().or_else(|| state.finals.first());
+    let standings = active.map_or(&[][..], |node| node.standings.as_slice());
+    let visible_rows = usize::from(area.height.saturating_sub(3));
+    let (start, end) = visible_window(standings, scroll, visible_rows);
+    let suffix = scroll_suffix(standings.len(), start, end, "Up/Dn");
     let title = active.map_or_else(
         || " Final Standings ".to_owned(),
-        |node| format!(" Final Standings - {} ", node.label),
+        |node| format!(" Final Standings - {}{suffix} ", node.label),
     );
-    let standings = active.map_or(&[][..], |node| node.standings.as_slice());
-    let rows = standings.iter().map(final_standing_row);
+    let rows = standings
+        .get(start..end)
+        .unwrap_or(&[])
+        .iter()
+        .map(final_standing_row);
     let header = Row::new(["Rank", "Pilot", "Points", "TT"]).style(
         Style::default()
             .fg(Color::Cyan)
@@ -252,15 +476,22 @@ fn render_final_standings(frame: &mut Frame<'_>, area: Rect, state: &EventState)
 
 fn final_standing_row(row: &FinalPilotStanding) -> Row<'static> {
     let marker = if row.advanced { " ^" } else { "" };
+    let style = if row.advanced {
+        Style::default()
+            .fg(Color::Green)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        podium_style(row.rank_in_final)
+    };
     Row::new([
-        Cell::from(row.rank_in_final.to_string()),
-        Cell::from(format!("{}{marker}", row.pilot_name)),
+        Cell::from(row.rank_in_final.to_string()).style(style),
+        Cell::from(format!("{}{marker}", row.pilot_name)).style(style),
         Cell::from(row.total_points.to_string()),
         Cell::from(format!("#{}", row.time_trial_rank)),
     ])
 }
 
-fn render_right_pane(frame: &mut Frame<'_>, area: Rect, snapshot: &SessionSnapshot) {
+fn render_right_pane(frame: &mut Frame<'_>, area: Rect, model: &TuiRenderModel<'_>) {
     let [bracket_area, alerts_area, logs_area] = Layout::vertical([
         Constraint::Percentage(45),
         Constraint::Percentage(25),
@@ -268,22 +499,31 @@ fn render_right_pane(frame: &mut Frame<'_>, area: Rect, snapshot: &SessionSnapsh
     ])
     .areas(area);
 
-    render_bracket_panel(frame, bracket_area, &snapshot.state);
-    render_alerts_panel(frame, alerts_area, &snapshot.alerts);
-    render_logs_panel(frame, logs_area, &snapshot.recent_logs);
+    render_bracket_panel(
+        frame,
+        bracket_area,
+        &model.snapshot.state,
+        model.ui.bracket_scroll,
+    );
+    render_alerts_panel(frame, alerts_area, &model.snapshot.alerts);
+    render_logs_panel(frame, logs_area, &model.snapshot.recent_logs);
 }
 
-fn render_bracket_panel(frame: &mut Frame<'_>, area: Rect, state: &EventState) {
+fn render_bracket_panel(frame: &mut Frame<'_>, area: Rect, state: &EventState, scroll: usize) {
+    let all_lines = build_bracket_lines(state);
+    let visible_rows = usize::from(area.height.saturating_sub(2));
+    let (start, end) = visible_window(&all_lines, scroll, visible_rows);
+    let suffix = scroll_suffix(all_lines.len(), start, end, "PgUp/PgDn");
     let title = if state.phase == EventPhase::BracketPreview {
         format!(
-            " Finals Bracket (Group Size: {}) ",
-            state.config.finals.target_group_size
+            " Finals Bracket (Size: {}, Heats: {}){suffix} ",
+            state.config.finals.target_group_size, state.config.finals.heats_per_final
         )
     } else {
-        " Finals Bracket ".to_owned()
+        format!(" Finals Bracket{suffix} ")
     };
-    let lines = build_bracket_lines(state);
-    let widget = Paragraph::new(lines)
+    let visible_lines = all_lines.get(start..end).unwrap_or(&[]).to_vec();
+    let widget = Paragraph::new(visible_lines)
         .block(Block::default().borders(Borders::ALL).title(title))
         .wrap(Wrap { trim: false });
     frame.render_widget(widget, area);
@@ -445,8 +685,77 @@ fn render_logs_panel(frame: &mut Frame<'_>, area: Rect, recent_logs: &[String]) 
     frame.render_widget(widget, area);
 }
 
+fn keycap_span(key: &str, highlight: bool) -> Span<'static> {
+    if highlight {
+        return Span::styled(
+            format!(" [{key}] "),
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+        );
+    }
+    Span::styled(
+        format!("[{key}]"),
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD),
+    )
+}
+
+fn build_keycap_line(items: &[(&str, &str, bool)]) -> Line<'static> {
+    let mut spans = vec![Span::raw(" ")];
+    for (idx, (key, label, highlight)) in items.iter().enumerate() {
+        if idx > 0 {
+            spans.push(Span::raw(" "));
+        }
+        spans.push(keycap_span(key, *highlight));
+        spans.push(Span::raw(format!(" {label}")));
+    }
+    Line::from(spans)
+}
+
+fn footer_hotkey_line(state: &EventState) -> Line<'static> {
+    let commit_ready = state.heat_tracker.lifecycle == HeatLifecycle::ReadyToCommit;
+    match state.phase {
+        EventPhase::LobbySetup => {
+            build_keycap_line(&[("P", "Start Time Trials", false), ("Q", "Quit", false)])
+        }
+        EventPhase::TimeTrials => build_keycap_line(&[
+            ("Space", "Commit", commit_ready),
+            ("D", "Discard", false),
+            ("C", "Cut", false),
+            ("P", "Close TT", false),
+            ("R", "Pilots", false),
+            ("Up/Dn", "Scroll", false),
+            ("Q", "Quit", false),
+        ]),
+        EventPhase::BracketPreview => build_keycap_line(&[
+            ("Space/P", "Confirm", false),
+            ("R", "Size (4..6)", false),
+            ("H", "Heats (1..5)", false),
+            ("B", "Reopen TT", false),
+            ("PgUp/Dn", "Scroll", false),
+            ("Q", "Quit", false),
+        ]),
+        EventPhase::FinalsRunning => build_keycap_line(&[
+            ("Space", "Commit", commit_ready),
+            ("F", "Force", false),
+            ("D", "Discard", false),
+            ("C", "Cut", false),
+            ("P", "Finalize", false),
+            ("Up/Dn", "Scroll", false),
+            ("Q", "Quit", false),
+        ]),
+        EventPhase::EventCompleted => build_keycap_line(&[
+            ("Up/Dn", "Scroll", false),
+            ("Q", "Quit (Event Completed)", false),
+        ]),
+    }
+}
+
 fn render_footer(frame: &mut Frame<'_>, area: Rect, model: &TuiRenderModel<'_>) {
-    let hints = hotkey_hints(model.snapshot.state.phase);
+    let hints_line = footer_hotkey_line(&model.snapshot.state);
     let lines = match &model.ui.status_banner {
         Some(banner) => vec![
             Line::from(Span::styled(
@@ -455,9 +764,9 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, model: &TuiRenderModel<'_>) 
                     .fg(Color::Yellow)
                     .add_modifier(Modifier::BOLD),
             )),
-            Line::from(format!(" {hints}")),
+            hints_line,
         ],
-        None => vec![Line::from(format!(" {hints}"))],
+        None => vec![hints_line],
     };
     let widget = Paragraph::new(lines)
         .block(Block::default().borders(Borders::ALL).title(" Controls "))
@@ -469,35 +778,72 @@ fn render_modal(frame: &mut Frame<'_>, model: &TuiRenderModel<'_>) {
     let Some(active_modal) = &model.ui.modal else {
         return;
     };
-    let popup = centered_rect(60, 45, frame.area());
-    frame.render_widget(Clear, popup);
-
     match active_modal {
-        ActiveModal::Confirm(pending) => render_confirm_modal(frame, popup, pending),
+        ActiveModal::Confirm(pending) => {
+            let popup = centered_fixed_rect(64, 8, frame.area());
+            frame.render_widget(Clear, popup);
+            render_confirm_modal(frame, popup, pending);
+        }
         ActiveModal::PilotManager { selected } => {
+            let popup = centered_fixed_rect(66, 16, frame.area());
+            frame.render_widget(Clear, popup);
             render_pilot_manager_modal(frame, popup, &model.snapshot.state.time_trials, *selected);
         }
         ActiveModal::GroupSizePicker { current } => {
-            render_group_size_modal(frame, popup, *current);
+            let popup = centered_fixed_rect(76, 11, frame.area());
+            frame.render_widget(Clear, popup);
+            render_group_size_modal(
+                frame,
+                popup,
+                model.snapshot.state.time_trials.len(),
+                *current,
+            );
+        }
+        ActiveModal::HeatsPerFinalPicker { current } => {
+            let popup = centered_fixed_rect(74, 11, frame.area());
+            frame.render_widget(Clear, popup);
+            render_heats_per_final_modal(frame, popup, model.snapshot.state.finals.len(), *current);
         }
     }
 }
 
+fn confirm_severity_color(pending: &PendingAction) -> Color {
+    match pending {
+        PendingAction::DiscardHeat | PendingAction::Quit => Color::Red,
+        PendingAction::FinalizeEvent => Color::Green,
+        PendingAction::CutHeatShort
+        | PendingAction::CloseTimeTrials
+        | PendingAction::ReopenTimeTrials => Color::Yellow,
+    }
+}
+
 fn render_confirm_modal(frame: &mut Frame<'_>, area: Rect, pending: &PendingAction) {
+    let color = confirm_severity_color(pending);
     let lines = vec![
         Line::from(""),
         Line::from(Span::styled(
-            confirm_prompt(pending),
+            format!("  {}", confirm_prompt(pending)),
             Style::default().add_modifier(Modifier::BOLD),
         )),
         Line::from(""),
-        Line::from("Press [Y] or [Enter] to confirm, [N] or [Esc] to cancel."),
+        Line::from(vec![
+            Span::raw("  "),
+            Span::styled(
+                " [Y / Enter] Confirm ",
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(color)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("   "),
+            Span::styled(" [N / Esc] Cancel ", Style::default().fg(Color::DarkGray)),
+        ]),
     ];
     let widget = Paragraph::new(lines)
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::Yellow))
+                .border_style(Style::default().fg(color))
                 .title(" Confirm Action "),
         )
         .wrap(Wrap { trim: false });
@@ -521,26 +867,47 @@ fn render_pilot_manager_modal(
     entries: &[TimeTrialEntry],
     selected: usize,
 ) {
-    let mut lines = vec![
-        Line::from("Select pilot to remove ([Up/Down] move, [Del/Enter] remove, [Esc] close):"),
-        Line::from(""),
-    ];
     let max_idx = entries.len().saturating_sub(1);
     let bounded = selected.min(max_idx);
-    lines.extend(entries.iter().enumerate().map(|(idx, entry)| {
-        let marker = if idx == bounded { "> " } else { "  " };
-        let style = if idx == bounded {
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default()
-        };
+    let visible_rows = usize::from(area.height.saturating_sub(6)).max(1);
+    let scroll_start = bounded.saturating_sub(visible_rows.saturating_sub(1));
+    let (start, end) = visible_window(entries, scroll_start, visible_rows);
+
+    let mut lines = vec![
         Line::from(Span::styled(
-            format!("{marker}#{} {}", entry.rank, entry.pilot_name),
-            style,
-        ))
-    }));
+            "  Select a pilot to remove from Time Trials:",
+            Style::default().add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+    ];
+    lines.extend(
+        entries
+            .get(start..end)
+            .unwrap_or(&[])
+            .iter()
+            .enumerate()
+            .map(|(rel_idx, entry)| {
+                let idx = start + rel_idx;
+                pilot_manager_row_line(entry, idx == bounded)
+            }),
+    );
+    lines.push(Line::from(""));
+    lines.push(Line::from(vec![
+        Span::raw("  "),
+        keycap_span("Up/Dn", false),
+        Span::raw(" Move   "),
+        Span::styled(
+            " [Enter / Del] Remove ",
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Red)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw("   "),
+        keycap_span("Esc", false),
+        Span::raw(" Close"),
+    ]));
+
     let widget = Paragraph::new(lines)
         .block(
             Block::default()
@@ -552,19 +919,99 @@ fn render_pilot_manager_modal(
     frame.render_widget(widget, area);
 }
 
-fn render_group_size_modal(frame: &mut Frame<'_>, area: Rect, current: u8) {
+fn pilot_manager_row_line(entry: &TimeTrialEntry, is_selected: bool) -> Line<'static> {
+    let marker = if is_selected { "> " } else { "  " };
+    let style = if is_selected {
+        Style::default()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default()
+    };
+    Line::from(Span::styled(
+        format!(
+            "  {marker}#{} {} ({}, {} runs)",
+            entry.rank,
+            entry.pilot_name,
+            format_tt_metric(entry.metric),
+            entry.runs_count
+        ),
+        style,
+    ))
+}
+
+fn format_bracket_split_preview(pilot_count: usize, group_size: u8) -> String {
+    if pilot_count == 0 {
+        return "No Time Trial pilots seeded yet.".to_owned();
+    }
+    let Ok(sizes) = compute_final_sizes(pilot_count, group_size) else {
+        return format!("Preview unavailable for {pilot_count} pilots.");
+    };
+    let advance_k = group_size / 2;
+    let parts: Vec<String> = sizes
+        .iter()
+        .enumerate()
+        .map(|(idx, size)| {
+            let letter =
+                u8::try_from(idx).map_or('Z', |n| char::from(b'A'.saturating_add(n.min(25))));
+            format!("{letter}-Final ({size})")
+        })
+        .collect();
+    format!(
+        "Preview ({pilot_count} pilots): {} | top {advance_k} bump up",
+        parts.join(", ")
+    )
+}
+
+fn group_option_pill(size: u8, current: u8) -> Span<'static> {
+    let label = format!(" [{size}] {size} pilots ");
+    if size == current {
+        return Span::styled(
+            label,
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        );
+    }
+    Span::styled(label, Style::default().fg(Color::Gray))
+}
+
+fn render_group_size_modal(frame: &mut Frame<'_>, area: Rect, pilot_count: usize, current: u8) {
+    let preview = format_bracket_split_preview(pilot_count, current);
     let lines = vec![
         Line::from(""),
+        Line::from(vec![
+            Span::raw("  "),
+            group_option_pill(4, current),
+            Span::raw("  "),
+            group_option_pill(5, current),
+            Span::raw("  "),
+            group_option_pill(6, current),
+        ]),
+        Line::from(""),
         Line::from(Span::styled(
-            format!("Selected Group Size: {current} pilots per Final"),
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
+            format!("  {preview}"),
+            Style::default().fg(Color::Yellow),
         )),
         Line::from(""),
-        Line::from(
-            "Press [4], [5], [6] or [Left/Right] to choose, [Enter] to apply, [Esc] to cancel.",
-        ),
+        Line::from(vec![
+            Span::raw("  "),
+            keycap_span("4/5/6", false),
+            Span::raw(" Apply Now   "),
+            keycap_span("Left/Right", false),
+            Span::raw(" Preview   "),
+            Span::styled(
+                " [Enter] Apply ",
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Green)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("   "),
+            keycap_span("Esc", false),
+            Span::raw(" Cancel"),
+        ]),
     ];
     let widget = Paragraph::new(lines)
         .block(
@@ -573,27 +1020,93 @@ fn render_group_size_modal(frame: &mut Frame<'_>, area: Rect, current: u8) {
                 .border_style(Style::default().fg(Color::Cyan))
                 .title(" Finals Group Size Picker "),
         )
-        .wrap(Wrap { trim: false });
+        .wrap(Wrap { trim: true });
     frame.render_widget(widget, area);
 }
 
-fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
-    let pad_y = 100_u16.saturating_sub(percent_y) / 2;
-    let [_, mid_y, _] = Layout::vertical([
-        Constraint::Percentage(pad_y),
-        Constraint::Percentage(percent_y),
-        Constraint::Percentage(pad_y),
-    ])
-    .areas(area);
+fn heats_option_pill(heats: u8, current: u8) -> Span<'static> {
+    let label = format!(" [{heats}] {heats}h ");
+    if heats == current {
+        return Span::styled(
+            label,
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        );
+    }
+    Span::styled(label, Style::default().fg(Color::Gray))
+}
 
-    let pad_x = 100_u16.saturating_sub(percent_x) / 2;
-    let [_, center, _] = Layout::horizontal([
-        Constraint::Percentage(pad_x),
-        Constraint::Percentage(percent_x),
-        Constraint::Percentage(pad_x),
-    ])
-    .areas(mid_y);
-    center
+fn heats_pills_line(current: u8) -> Line<'static> {
+    let mut spans = vec![Span::raw("  ")];
+    for heats in 1..=5 {
+        if heats > 1 {
+            spans.push(Span::raw("  "));
+        }
+        spans.push(heats_option_pill(heats, current));
+    }
+    Line::from(spans)
+}
+
+fn render_heats_per_final_modal(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    finals_count: usize,
+    current: u8,
+) {
+    let total_heats = finals_count.saturating_mul(usize::from(current));
+    let preview = format!(
+        "Preview: {finals_count} Final(s) x {current} heat(s) = {total_heats} total Finals heats"
+    );
+    let lines = vec![
+        Line::from(""),
+        heats_pills_line(current),
+        Line::from(""),
+        Line::from(Span::styled(
+            format!("  {preview}"),
+            Style::default().fg(Color::Yellow),
+        )),
+        Line::from(""),
+        Line::from(vec![
+            Span::raw("  "),
+            keycap_span("1-5", false),
+            Span::raw(" Apply Now   "),
+            keycap_span("Left/Right", false),
+            Span::raw(" Preview   "),
+            Span::styled(
+                " [Enter] Apply ",
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Green)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("   "),
+            keycap_span("Esc", false),
+            Span::raw(" Cancel"),
+        ]),
+    ];
+    let widget = Paragraph::new(lines)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Cyan))
+                .title(" Heats Per Final Picker "),
+        )
+        .wrap(Wrap { trim: true });
+    frame.render_widget(widget, area);
+}
+
+fn centered_fixed_rect(width: u16, height: u16, area: Rect) -> Rect {
+    let w = width
+        .min(area.width.saturating_sub(2))
+        .max(area.width.min(20));
+    let h = height
+        .min(area.height.saturating_sub(2))
+        .max(area.height.min(6));
+    let x = area.x.saturating_add(area.width.saturating_sub(w) / 2);
+    let y = area.y.saturating_add(area.height.saturating_sub(h) / 2);
+    Rect::new(x, y, w, h)
 }
 
 fn format_tt_metric(metric: TimeTrialMetric) -> String {

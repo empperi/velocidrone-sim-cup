@@ -14,7 +14,7 @@ Status legend: `[ ]` Pending / New · `[~]` In Progress · `[x]` Completed
 - [x] **Track: vd_cli_tui_integration_20261206** — Race Director `ratatui` TUI, `vd-cli.toml` config, `run` / `replay` / `resume` subcommands, and full CLI-to-LocalWS-to-Vue end-to-end integration (`./tracks/vd_cli_tui_integration_20261206/`)
 - [x] **Track: tui_polish_fixes_20261206** — Live session reliability, TUI key/logging containment, uncommitted-heat protection, non-host Finals, replay determinism, and Firebase RTDB readiness (`./tracks/tui_polish_fixes_20261206/`)
 - [x] **Track: live_sim_server_20261209** — Live interactive Velocidrone mock WebSocket server (`scripts/sim_server.py`) synced with `vd-cli /api/snapshot` for dynamic Time Trials + Bump-Up Finals testing and fault injection (`./tracks/live_sim_server_20261209/`)
-- [ ] **Track: ux_overhaul_tui_web_20261209** — Race Director TUI modal/scroll/call-to-grid UX overhaul and Vue 3 widescreen live dashboard, overflow-free Finals bracket cards, lap-completion effect, and visual polish (`./tracks/ux_overhaul_tui_web_20261209/`)
+- [x] **Track: ux_overhaul_tui_web_20261209** — Race Director TUI modal/scroll/call-to-grid UX overhaul and Vue 3 widescreen live dashboard, overflow-free Finals bracket cards, lap-completion effect, and visual polish (`./tracks/ux_overhaul_tui_web_20261209/`)
 
 ---
 

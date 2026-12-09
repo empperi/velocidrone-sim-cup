@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 import { cupDatasets, type CupDataset } from 'virtual:cup-data';
 import type { CupPilotStanding, PilotRaceBreakdown } from '../cup-aggregator/aggregate';
+import { podiumRankClass } from '../viewHelpers';
 
 const props = defineProps<{
   readonly dataset?: CupDataset | undefined;
@@ -16,18 +17,35 @@ function findPilotRace(pilot: CupPilotStanding, raceSlug: string): PilotRaceBrea
 
 <template>
   <div v-if="activeDataset !== null" data-testid="cup-standings-view">
-    <section class="panel">
+    <section class="panel panel-header-card">
       <div class="panel-header">
         <div>
           <h1 class="page-title">{{ activeDataset.summary.config.title }}</h1>
-          <div class="muted">
-            {{ activeDataset.summary.races.length }} Completed Rounds ·
-            Drop Worst {{ activeDataset.summary.config.dropWorstNRaces }} ·
-            TT #1 Bonus +{{ activeDataset.summary.config.timeTrialFirstBonus }} ·
-            Participation Floor {{ activeDataset.summary.config.participationPoints }}
-          </div>
+          <div class="muted">Season Championship Classification</div>
         </div>
         <span class="badge badge-live">Static Build</span>
+      </div>
+
+      <div class="stat-strip">
+        <div class="stat-tile">
+          <span class="stat-label">Completed Rounds</span>
+          <strong class="stat-value">{{ activeDataset.summary.races.length }}</strong>
+        </div>
+        <div class="stat-tile">
+          <span class="stat-label">Ranked Pilots</span>
+          <strong class="stat-value">{{ activeDataset.summary.standings.length }}</strong>
+        </div>
+        <div class="stat-tile">
+          <span class="stat-label">Drop Policy</span>
+          <strong class="stat-value">Worst {{ activeDataset.summary.config.dropWorstNRaces }}</strong>
+        </div>
+        <div class="stat-tile">
+          <span class="stat-label">TT #1 / Floor</span>
+          <strong class="stat-value">
+            +{{ activeDataset.summary.config.timeTrialFirstBonus }} /
+            {{ activeDataset.summary.config.participationPoints }} pts
+          </strong>
+        </div>
       </div>
 
       <div class="race-pill-row">
@@ -37,7 +55,8 @@ function findPilotRace(pilot: CupPilotStanding, raceSlug: string): PilotRaceBrea
           :to="`/races/${race.raceSlug}`"
           class="race-pill"
         >
-          {{ race.result.event.title }} →
+          <span>{{ race.result.event.title }}</span>
+          <span class="race-pill-arrow">→</span>
         </RouterLink>
       </div>
     </section>
@@ -72,7 +91,11 @@ function findPilotRace(pilot: CupPilotStanding, raceSlug: string): PilotRaceBrea
               v-for="pilot in activeDataset.summary.standings"
               :key="pilot.pilotKey"
             >
-              <td><strong>#{{ pilot.rank }}</strong></td>
+              <td>
+                <span class="rank-pill" :class="podiumRankClass(pilot.rank)">
+                  #{{ pilot.rank }}
+                </span>
+              </td>
               <td><strong>{{ pilot.pilotName }}</strong></td>
               <td
                 v-for="race in activeDataset.summary.races"

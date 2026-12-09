@@ -537,3 +537,68 @@ fn non_host_finals_implicit_reset_protects_heat_and_alerts() -> Result<(), Box<d
     assert!(!state.heat_tracker.racestatus_seen);
     Ok(())
 }
+
+#[test]
+fn set_heats_per_final_updates_bracket_preview() -> Result<(), Box<dyn Error>> {
+    let t0 = UnixMicros::from_micros(1_000);
+    let state = EventState::new(sample_config(), t0);
+    let (state, _) = apply_command(state, t0, DirectorCommand::StartTimeTrials)?;
+    let state = run_synthetic_tt_heat(state, 5_000, &[("Alpha", 1, 20_000), ("Bravo", 2, 22_000)])?;
+    let (preview, _) = apply_command(
+        state,
+        UnixMicros::from_micros(20_000),
+        DirectorCommand::CloseTimeTrials,
+    )?;
+
+    let (updated, out) = apply_command(
+        preview,
+        UnixMicros::from_micros(22_000),
+        DirectorCommand::SetHeatsPerFinal { heats_per_final: 3 },
+    )?;
+    assert_eq!(updated.config.finals.heats_per_final, 3);
+    assert!(updated.finals.iter().all(|node| node.heats_total == 3));
+    assert!(out.diffs.contains(&StateDiff::BracketUpdated));
+    assert!(out.diffs.contains(&StateDiff::CheckpointRequired));
+    Ok(())
+}
+
+#[test]
+fn set_heats_per_final_rejects_invalid_phase_and_bounds() -> Result<(), Box<dyn Error>> {
+    let t0 = UnixMicros::from_micros(1_000);
+    let state = EventState::new(sample_config(), t0);
+    let (state, _) = apply_command(state, t0, DirectorCommand::StartTimeTrials)?;
+    let state = run_synthetic_tt_heat(state, 5_000, &[("Alpha", 1, 20_000), ("Bravo", 2, 22_000)])?;
+
+    let err_tt = apply_command(
+        state.clone(),
+        UnixMicros::from_micros(15_000),
+        DirectorCommand::SetHeatsPerFinal { heats_per_final: 3 },
+    );
+    assert!(matches!(
+        err_tt,
+        Err(CoreError::InvalidPhaseTransition { .. })
+    ));
+
+    let (preview, _) = apply_command(
+        state,
+        UnixMicros::from_micros(20_000),
+        DirectorCommand::CloseTimeTrials,
+    )?;
+    assert!(matches!(
+        apply_command(
+            preview.clone(),
+            UnixMicros::from_micros(21_000),
+            DirectorCommand::SetHeatsPerFinal { heats_per_final: 0 },
+        ),
+        Err(CoreError::InvalidHeatsPerFinal(0))
+    ));
+    assert!(matches!(
+        apply_command(
+            preview,
+            UnixMicros::from_micros(21_000),
+            DirectorCommand::SetHeatsPerFinal { heats_per_final: 6 },
+        ),
+        Err(CoreError::InvalidHeatsPerFinal(6))
+    ));
+    Ok(())
+}

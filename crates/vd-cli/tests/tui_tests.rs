@@ -332,7 +332,23 @@ fn bracket_preview_group_size_picker_updates_and_applies() -> anyhow::Result<()>
         Some(ActiveModal::GroupSizePicker { current: 4 })
     );
 
-    let (ui_5, _) = handle_key_event(ui_picker, &preview, key_press(KeyCode::Char('5')));
+    // Numeric key [5] applies immediately and closes the modal.
+    let (ui_done_num, instant_action) =
+        handle_key_event(ui_picker, &preview, key_press(KeyCode::Char('5')));
+    assert_eq!(ui_done_num.modal, None);
+    assert_eq!(
+        ui_done_num.status_banner.as_deref(),
+        Some("Bracket preview updated: 5 pilots/Final")
+    );
+    assert_eq!(
+        instant_action,
+        TuiAction::Dispatch(DirectorCommand::PreviewBracket { group_size: 5 })
+    );
+
+    // Arrow navigation previews before applying on [Enter].
+    let (ui_picker2, _) = handle_key_event(ui_done_num, &preview, key_press(KeyCode::Char('r')));
+    assert_eq!(ui_picker2.status_banner, None);
+    let (ui_5, _) = handle_key_event(ui_picker2, &preview, key_press(KeyCode::Right));
     let (ui_6, _) = handle_key_event(ui_5, &preview, key_press(KeyCode::Right));
     let (ui_back_5, _) = handle_key_event(ui_6, &preview, key_press(KeyCode::Left));
     assert_eq!(
@@ -457,13 +473,35 @@ fn render_tui_time_trials_displays_active_heat_and_standings() -> anyhow::Result
     };
     let text = render_to_text(&snapshot, &TuiUiState::default())?;
     assert!(text.contains("REPLAYING"));
-    assert!(text.contains("TimeTrials"));
+    assert!(text.contains("TIME TRIALS"));
     assert!(text.contains("http://127.0.0.1:9000"));
     assert!(text.contains("LOCAL ONLY"));
     assert!(text.contains("Alpha"));
     assert!(text.contains("Bravo"));
     assert!(text.contains("Time Trial Standings"));
     assert!(text.contains("READY TO COMMIT"));
+    Ok(())
+}
+
+#[test]
+fn render_tui_active_heat_displays_leader_and_gap() -> anyhow::Result<()> {
+    let tt_state = state_in_time_trials_with_pilots(6)?;
+    let tt_running = feed_heat_and_finish(
+        tt_state,
+        4_000_000,
+        &[("Alpha", 1, 3, 28_500), ("Bravo", 2, 3, 29_100)],
+    );
+    let snapshot = SessionSnapshot {
+        state: tt_running,
+        connection: ConnectionStatus::Connected("127.0.0.1:60003".to_owned()),
+        alerts: Vec::new(),
+        recent_logs: Vec::new(),
+        local_ws_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9000),
+        firebase_enabled: false,
+    };
+    let text = render_to_text(&snapshot, &TuiUiState::default())?;
+    assert!(text.contains("LEADER"));
+    assert!(text.contains("+0.600s"));
     Ok(())
 }
 
@@ -485,15 +523,17 @@ fn render_tui_bracket_preview_displays_nodes_and_modal() -> anyhow::Result<()> {
     };
     let ui = TuiUiState {
         modal: Some(ActiveModal::GroupSizePicker { current: 4 }),
-        status_banner: None,
+        ..TuiUiState::default()
     };
     let text = render_to_text(&snapshot, &ui)?;
     assert!(text.contains("CONNECTED"));
-    assert!(text.contains("BracketPreview"));
+    assert!(text.contains("BRACKET PREVIEW"));
     assert!(text.contains("RTDB + LOCAL"));
     assert!(text.contains("A-Final"));
     assert!(text.contains("B-Final"));
     assert!(text.contains("Group Size"));
+    assert!(text.contains("Preview (6 pilots): A-Final (2), B-Final (4)"));
+    assert!(text.contains("Apply Now"));
     Ok(())
 }
 
@@ -522,7 +562,8 @@ fn render_tui_finals_running_displays_roster_mismatch_alert() -> anyhow::Result<
         firebase_enabled: false,
     };
     let text = render_to_text(&snapshot, &TuiUiState::default())?;
-    assert!(text.contains("FinalsRunning"));
+    assert!(text.contains("FINALS"));
+    assert!(text.contains("CALL TO GRID"));
     assert!(text.contains("Final Standings"));
     assert!(text.contains("ROSTER MISMATCH"));
     assert!(text.contains("Charlie"));
@@ -731,10 +772,10 @@ fn render_tui_wraps_long_alerts_logs_and_banner_within_frame_bounds() -> anyhow:
         firebase_enabled: false,
     };
     let ui = TuiUiState {
-        modal: None,
         status_banner: Some(
             "Cannot commit: heat is not ready (wait for finish or use [C]/[F])".to_owned(),
         ),
+        ..TuiUiState::default()
     };
 
     let mut terminal = Terminal::new(TestBackend::new(90, 32))?;
@@ -754,5 +795,178 @@ fn render_tui_wraps_long_alerts_logs_and_banner_within_frame_bounds() -> anyhow:
     assert!(rendered.contains("UNCOMMITTED"));
     assert!(rendered.contains("Command CommitHeat"));
     assert!(rendered.contains("Cannot commit: heat is not ready"));
+    Ok(())
+}
+
+#[test]
+fn standings_and_bracket_scrolling_and_banner_clearing() -> anyhow::Result<()> {
+    let tt_state = state_in_time_trials_with_pilots(6)?;
+    let (ui_banner, _) = handle_key_event(
+        TuiUiState::default(),
+        &tt_state,
+        key_press(KeyCode::Char(' ')),
+    );
+    assert!(ui_banner.status_banner.is_some());
+
+    let (ui_down, act1) = handle_key_event(ui_banner, &tt_state, key_press(KeyCode::Down));
+    assert_eq!(act1, TuiAction::None);
+    assert_eq!(ui_down.standings_scroll, 1);
+
+    let (ui_up, _) = handle_key_event(ui_down, &tt_state, key_press(KeyCode::Up));
+    assert_eq!(ui_up.standings_scroll, 0);
+
+    let (ui_pgdn, _) = handle_key_event(ui_up, &tt_state, key_press(KeyCode::PageDown));
+    assert_eq!(ui_pgdn.bracket_scroll, 3);
+    let (ui_pgup, _) = handle_key_event(ui_pgdn, &tt_state, key_press(KeyCode::Char('[')));
+    assert_eq!(ui_pgup.bracket_scroll, 0);
+
+    // Valid modal open clears stale banner.
+    let (ui_modal, _) = handle_key_event(ui_pgup, &tt_state, key_press(KeyCode::Char('d')));
+    assert_eq!(ui_modal.status_banner, None);
+    assert_eq!(
+        ui_modal.modal,
+        Some(ActiveModal::Confirm(PendingAction::DiscardHeat))
+    );
+    Ok(())
+}
+
+#[test]
+fn render_tui_scrolls_standings_with_overflow_indicator() -> anyhow::Result<()> {
+    let tt_state = state_in_time_trials_with_pilots(6)?;
+    let snapshot = SessionSnapshot {
+        state: tt_state,
+        connection: ConnectionStatus::Connected("127.0.0.1:60003".to_owned()),
+        alerts: Vec::new(),
+        recent_logs: Vec::new(),
+        local_ws_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9000),
+        firebase_enabled: false,
+    };
+    let ui = TuiUiState {
+        standings_scroll: 2,
+        ..TuiUiState::default()
+    };
+
+    // Short terminal height (16) limits standings visible rows to 3 so scroll=2 shows rows 3-5.
+    let mut terminal = Terminal::new(TestBackend::new(110, 16))?;
+    terminal.draw(|frame| {
+        render_tui(
+            frame,
+            &TuiRenderModel {
+                snapshot: &snapshot,
+                ui: &ui,
+            },
+        );
+    })?;
+    let rendered = assert_bounded_frame(terminal.backend().buffer(), 110, 16);
+    assert!(rendered.contains("rows 3-"));
+    assert!(rendered.contains("of 6 Up/Dn"));
+    assert!(rendered.contains("Charlie"));
+    assert!(!rendered.contains("Alpha"));
+    Ok(())
+}
+
+#[test]
+fn bracket_preview_heats_per_final_picker_updates_and_applies() -> anyhow::Result<()> {
+    let tt = state_in_time_trials_with_pilots(6)?;
+    let (preview, _) = apply_command(
+        tt,
+        UnixMicros::from_micros(4_000_000),
+        DirectorCommand::CloseTimeTrials,
+    )?;
+
+    let (ui_picker, _) = handle_key_event(
+        TuiUiState::default(),
+        &preview,
+        key_press(KeyCode::Char('h')),
+    );
+    assert_eq!(
+        ui_picker.modal,
+        Some(ActiveModal::HeatsPerFinalPicker { current: 2 })
+    );
+
+    let (ui_done, instant_action) =
+        handle_key_event(ui_picker, &preview, key_press(KeyCode::Char('3')));
+    assert_eq!(ui_done.modal, None);
+    assert_eq!(
+        ui_done.status_banner.as_deref(),
+        Some("Bracket preview updated: 3 heat(s)/Final")
+    );
+    assert_eq!(
+        instant_action,
+        TuiAction::Dispatch(DirectorCommand::SetHeatsPerFinal { heats_per_final: 3 })
+    );
+
+    let (ui_reopen, _) = handle_key_event(ui_done, &preview, key_press(KeyCode::Char('h')));
+    let (ui_right, _) = handle_key_event(ui_reopen, &preview, key_press(KeyCode::Right));
+    assert_eq!(
+        ui_right.modal,
+        Some(ActiveModal::HeatsPerFinalPicker { current: 3 })
+    );
+    let (ui_applied, enter_action) =
+        handle_key_event(ui_right, &preview, key_press(KeyCode::Enter));
+    assert_eq!(ui_applied.modal, None);
+    assert_eq!(
+        enter_action,
+        TuiAction::Dispatch(DirectorCommand::SetHeatsPerFinal { heats_per_final: 3 })
+    );
+    Ok(())
+}
+
+#[test]
+fn render_tui_heats_per_final_picker_displays_preview() -> anyhow::Result<()> {
+    let tt = state_in_time_trials_with_pilots(6)?;
+    let (preview, _) = apply_command(
+        tt,
+        UnixMicros::from_micros(4_000_000),
+        DirectorCommand::CloseTimeTrials,
+    )?;
+    let snapshot = SessionSnapshot {
+        state: preview,
+        connection: ConnectionStatus::Connected("127.0.0.1:60003".to_owned()),
+        alerts: Vec::new(),
+        recent_logs: Vec::new(),
+        local_ws_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9000),
+        firebase_enabled: false,
+    };
+    let ui = TuiUiState {
+        modal: Some(ActiveModal::HeatsPerFinalPicker { current: 2 }),
+        ..TuiUiState::default()
+    };
+    let rendered = render_to_text(&snapshot, &ui)?;
+    assert!(rendered.contains("Heats Per Final Picker"));
+    assert!(rendered.contains("Preview: 2 Final(s) x 2 heat(s) = 4 total Finals heats"));
+    assert!(rendered.contains("Apply Now"));
+    Ok(())
+}
+
+#[test]
+fn render_tui_narrow_bracket_preview_footer_shows_heats_hotkey() -> anyhow::Result<()> {
+    let tt = state_in_time_trials_with_pilots(6)?;
+    let (preview, _) = apply_command(
+        tt,
+        UnixMicros::from_micros(4_000_000),
+        DirectorCommand::CloseTimeTrials,
+    )?;
+    let snapshot = SessionSnapshot {
+        state: preview,
+        connection: ConnectionStatus::Connected("127.0.0.1:60003".to_owned()),
+        alerts: Vec::new(),
+        recent_logs: Vec::new(),
+        local_ws_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9000),
+        firebase_enabled: false,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(80, 24))?;
+    terminal.draw(|frame| {
+        render_tui(
+            frame,
+            &TuiRenderModel {
+                snapshot: &snapshot,
+                ui: &TuiUiState::default(),
+            },
+        );
+    })?;
+    let rendered = assert_bounded_frame(terminal.backend().buffer(), 80, 24);
+    assert!(rendered.contains("[H]"));
+    assert!(rendered.contains("Heats (1..5)"));
     Ok(())
 }
