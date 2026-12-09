@@ -1,0 +1,8 @@
+{
+  "track_id": "ux_overhaul_tui_web_20261209",
+  "type": "feature",
+  "status": "new",
+  "description": "UX overhaul for both the Race Director TUI (instant modal actions, live bracket split preview, call-to-grid lineup, scrolling, clear keycap hierarchy) and Vue 3 Web UI (widescreen phase-aware layout, overflow-free Finals bracket cards with cutlines, fixed pilot color swatches, lap-completion visual sweep effect, and broadcast-grade visual polish).",
+  "created_at": "2026-12-09T19:50:00+02:00",
+  "updated_at": "2026-12-09T19:50:00+02:00"
+}
