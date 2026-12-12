@@ -16,6 +16,7 @@ Status legend: `[ ]` Pending / New · `[~]` In Progress · `[x]` Completed
 - [x] **Track: live_sim_server_20261209** — Live interactive Velocidrone mock WebSocket server (`scripts/sim_server.py`) synced with `vd-cli /api/snapshot` for dynamic Time Trials + Bump-Up Finals testing and fault injection (`./tracks/live_sim_server_20261209/`)
 - [x] **Track: ux_overhaul_tui_web_20261209** — Race Director TUI modal/scroll/call-to-grid UX overhaul and Vue 3 widescreen live dashboard, overflow-free Finals bracket cards, lap-completion effect, and visual polish (`./tracks/ux_overhaul_tui_web_20261209/`)
 - [x] **Track: firebase_cup_tracking_20261209** — Firebase RTDB Cup Season tracking, Firebase Emulator local dev suite (RTDB + Hosting + UI), `vd-sinks`/`vd-cli` cup publishing & emulator URL support, and Web UI Firebase SSE/REST cup data flow with static fallback (`./tracks/firebase_cup_tracking_20261209/`)
+- [~] **Track: obs_broadcast_overlay_20261212** — Transparent `1920x1080` OBS Broadcast Overlay (`/overlay`) with auto-switching live position tower, countdown, intermission standings/bracket cards, URL layout/demo controls, and `rust-embed` zero-Node serving directly from `vd-cli` (`./tracks/obs_broadcast_overlay_20261212/`)
 
 ---
 
