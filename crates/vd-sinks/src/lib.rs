@@ -4,6 +4,7 @@ pub mod checkpoint;
 pub mod error;
 pub mod firebase;
 pub mod local_ws;
+pub mod overlay_assets;
 
 pub use checkpoint::{load_json_checkpoint, write_event_result, write_json_atomic};
 pub use error::SinkError;
@@ -18,3 +19,4 @@ pub use local_ws::{
     LiveFeedMessage, LiveStateSnapshot, LocalLiveHub, bind_local_live, build_router,
     serve_local_live,
 };
+pub use overlay_assets::{cache_control_for_path, content_type_for_path, resolve_spa_asset_path};

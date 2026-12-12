@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { computed, onBeforeUnmount, watch } from 'vue';
+import { useRoute } from 'vue-router';
 import { provideDefaultRtdbUrl } from './adapters/firebaseHostingConfig';
 import { provideCupData } from './composables/useCupData';
 
@@ -6,17 +8,51 @@ const props = defineProps<{
   readonly defaultRtdbUrl?: string | undefined;
 }>();
 
+function initialCupSearch(): string {
+  if (typeof window === 'undefined') {
+    return '';
+  }
+  if (window.location.pathname.startsWith('/overlay')) {
+    return '?source=static';
+  }
+  return window.location.search;
+}
+
+function setOverlayModeClass(enabled: boolean): void {
+  if (typeof document === 'undefined') {
+    return;
+  }
+  document.documentElement.classList.toggle('overlay-mode', enabled);
+  document.body.classList.toggle('overlay-mode', enabled);
+}
+
 const resolvedRtdbUrl = props.defaultRtdbUrl ?? import.meta.env.VITE_FIREBASE_RTDB_URL;
 provideDefaultRtdbUrl(resolvedRtdbUrl);
 
 provideCupData({
-  search: typeof window !== 'undefined' ? window.location.search : '',
+  search: initialCupSearch(),
   envRtdbUrl: resolvedRtdbUrl,
+});
+
+const route = useRoute();
+const isChromeless = computed(() => route.meta.chromeless === true);
+
+watch(
+  isChromeless,
+  (chromeless) => {
+    setOverlayModeClass(chromeless);
+  },
+  { immediate: true },
+);
+
+onBeforeUnmount(() => {
+  setOverlayModeClass(false);
 });
 </script>
 
 <template>
-  <div class="app-shell">
+  <RouterView v-if="isChromeless" />
+  <div v-else class="app-shell">
     <header class="top-nav">
       <RouterLink to="/" class="brand">
         <span class="brand-dot" />

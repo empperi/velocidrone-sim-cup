@@ -15,6 +15,7 @@ use tower_http::cors::CorsLayer;
 use vd_types::{LiveActiveHeat, LiveBracketState, LiveEventMeta};
 
 use crate::error::SinkError;
+use crate::overlay_assets::serve_embedded_asset;
 
 /// Combined live state snapshot served by `GET /api/snapshot` and replayed on WebSocket connect.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -106,13 +107,14 @@ enum WsStep {
     Close,
 }
 
-/// Builds the `axum::Router` exposing `GET /health`, `GET /api/snapshot`, and `GET /ws`
-/// with permissive CORS enabled.
+/// Builds the `axum::Router` exposing `GET /health`, `GET /api/snapshot`, `GET /ws`,
+/// and an embedded web SPA fallback with permissive CORS enabled.
 pub fn build_router(hub: LocalLiveHub) -> Router {
     Router::new()
         .route("/health", get(health_handler))
         .route("/api/snapshot", get(snapshot_handler))
         .route("/ws", get(ws_handler))
+        .fallback(serve_embedded_asset)
         .layer(CorsLayer::permissive())
         .with_state(hub)
 }

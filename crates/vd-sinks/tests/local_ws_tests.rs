@@ -4,10 +4,13 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use futures_util::StreamExt as _;
 use serde_json::Value;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpStream;
 use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::Message;
 use vd_sinks::{
-    LiveFeedMessage, LiveStateSnapshot, LocalLiveHub, bind_local_live, serve_local_live,
+    LiveFeedMessage, LiveStateSnapshot, LocalLiveHub, bind_local_live, cache_control_for_path,
+    content_type_for_path, resolve_spa_asset_path, serve_local_live,
 };
 use vd_types::{
     ActivePilotProgress, EventPhase, LiveActiveHeat, LiveBracketState, LiveEventMeta, PilotUid,
@@ -249,6 +252,144 @@ async fn lagged_websocket_client_resyncs_from_hub_snapshot() {
         .expect("lagged websocket client did not receive resynced snapshot in time");
 
     ws.close(None).await.unwrap();
+    shutdown_tx.send(true).unwrap();
+    server.await.unwrap().unwrap();
+}
+
+#[test]
+fn content_type_for_path_maps_known_web_extensions_and_defaults_to_octet_stream() {
+    let cases = [
+        ("index.html", "text/html; charset=utf-8"),
+        ("assets/app-123.js", "text/javascript; charset=utf-8"),
+        ("assets/worker.mjs", "text/javascript; charset=utf-8"),
+        ("assets/style-abc.css", "text/css; charset=utf-8"),
+        ("logo.svg", "image/svg+xml"),
+        ("badge.png", "image/png"),
+        ("favicon.ico", "image/x-icon"),
+        ("manifest.json", "application/json; charset=utf-8"),
+        ("font.woff2", "font/woff2"),
+        ("font.woff", "font/woff"),
+        ("assets/app.js.map", "application/json; charset=utf-8"),
+        ("assets/data.bin", "application/octet-stream"),
+        ("no-extension", "application/octet-stream"),
+    ];
+    for (path, expected) in cases {
+        assert_eq!(content_type_for_path(path), expected, "path: {path}");
+    }
+}
+
+#[test]
+fn cache_control_for_path_marks_hashed_assets_immutable_and_others_no_cache() {
+    assert_eq!(
+        cache_control_for_path("assets/index-123.js"),
+        "public, max-age=31536000, immutable"
+    );
+    assert_eq!(
+        cache_control_for_path("assets/style-456.css"),
+        "public, max-age=31536000, immutable"
+    );
+    assert_eq!(cache_control_for_path("index.html"), "no-cache");
+    assert_eq!(cache_control_for_path("favicon.ico"), "no-cache");
+}
+
+#[test]
+fn resolve_spa_asset_path_handles_spa_routes_static_assets_and_traversal() {
+    let cases = [
+        ("/", Some("index.html")),
+        ("/overlay", Some("index.html")),
+        ("/live", Some("index.html")),
+        ("/races/01-opener", Some("index.html")),
+        ("/cups/2026-demo/races/01-opener", Some("index.html")),
+        ("/assets/index-123.js", Some("assets/index-123.js")),
+        ("/favicon.ico", Some("favicon.ico")),
+        ("/../Cargo.toml", None),
+        ("/overlay/../Cargo.toml", None),
+        ("assets\\foo.js", None),
+    ];
+    for (raw_path, expected) in cases {
+        assert_eq!(
+            resolve_spa_asset_path(raw_path).as_deref(),
+            expected,
+            "raw_path: {raw_path}"
+        );
+    }
+}
+
+async fn assert_overlay_response(resp: reqwest::Response) -> Result<(), String> {
+    let dist_index =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/dist/index.html");
+    if !dist_index.exists() {
+        assert_eq!(resp.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+        let body = resp.text().await.map_err(|err| err.to_string())?;
+        assert!(body.contains("npm --prefix web run build"), "body: {body}");
+        return Ok(());
+    }
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("text/html; charset=utf-8")
+    );
+    assert_eq!(
+        resp.headers()
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok()),
+        Some("no-cache")
+    );
+    Ok(())
+}
+
+async fn raw_http_get_status_line(addr: SocketAddr, raw_target: &str) -> Result<String, String> {
+    let mut stream = TcpStream::connect(addr)
+        .await
+        .map_err(|err| err.to_string())?;
+    let request = format!("GET {raw_target} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .map_err(|err| err.to_string())?;
+    let mut buf = String::new();
+    stream
+        .read_to_string(&mut buf)
+        .await
+        .map_err(|err| err.to_string())?;
+    Ok(buf.lines().next().unwrap_or_default().to_owned())
+}
+
+#[tokio::test]
+async fn embedded_web_fallback_serves_overlay_and_rejects_missing_or_traversal_paths() {
+    let hub = LocalLiveHub::new(8);
+    let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+    let (bound_addr, listener, router) = bind_local_live(loopback, hub).await.unwrap();
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let server = tokio::spawn(serve_local_live(listener, router, shutdown_rx));
+
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let overlay_resp = client
+        .get(format!("http://{bound_addr}/overlay"))
+        .send()
+        .await
+        .unwrap();
+    assert_overlay_response(overlay_resp).await.unwrap();
+
+    let missing_asset_resp = client
+        .get(format!(
+            "http://{bound_addr}/assets/does-not-exist-track11.js"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing_asset_resp.status(), reqwest::StatusCode::NOT_FOUND);
+
+    let traversal_status = raw_http_get_status_line(bound_addr, "/../secret")
+        .await
+        .unwrap();
+    assert!(
+        traversal_status.starts_with("HTTP/1.1 404"),
+        "unexpected status line: {traversal_status}"
+    );
+
     shutdown_tx.send(true).unwrap();
     server.await.unwrap().unwrap();
 }

@@ -186,11 +186,12 @@ impl HeatTracker {
         self.pilots.clear();
     }
 
-    /// Handles `RaceAction::Start` by clearing prior heat telemetry and entering [`HeatLifecycle::Running`].
+    /// Handles `RaceAction::Start` by clearing prior heat telemetry while remaining
+    /// [`HeatLifecycle::Idle`] until a countdown (`on_countdown`) or first `racedata` begins.
     pub fn on_race_start(&mut self) {
         self.pilots.clear();
         self.abort_seen = false;
-        self.lifecycle = HeatLifecycle::Running;
+        self.lifecycle = HeatLifecycle::Idle;
     }
 
     /// Updates expected lap count from a `racetype` message.

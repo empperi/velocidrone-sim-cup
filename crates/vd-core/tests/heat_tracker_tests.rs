@@ -154,3 +154,75 @@ fn detects_implicit_heat_reset_and_sorts_live_active_heat() {
     next_heat.insert("2Stroke".to_owned(), telemetry(1, 0, 1, 1_354, false, 2));
     assert!(tracker.detects_heat_reset(&next_heat));
 }
+
+#[test]
+fn race_start_before_countdown_stays_idle() {
+    let mut tracker = HeatTracker::new();
+    tracker.on_race_start();
+    assert_eq!(tracker.lifecycle, HeatLifecycle::Idle);
+
+    let after_start = tracker.to_live_active_heat(
+        Some(FinalIndex::from_index(0)),
+        1,
+        EventPhase::FinalsRunning,
+        UnixMicros::from_micros(100),
+    );
+    assert_eq!(
+        (
+            after_start.race_active,
+            after_start.countdown,
+            after_start.pilots.is_empty()
+        ),
+        (false, None, true)
+    );
+
+    tracker.on_countdown(5);
+    let during_countdown = tracker.to_live_active_heat(
+        Some(FinalIndex::from_index(0)),
+        1,
+        EventPhase::FinalsRunning,
+        UnixMicros::from_micros(200),
+    );
+    assert_eq!(
+        (
+            tracker.lifecycle,
+            during_countdown.race_active,
+            during_countdown.countdown
+        ),
+        (HeatLifecycle::Countdown(5), false, Some(5))
+    );
+
+    tracker.on_countdown(0);
+    let on_go = tracker.to_live_active_heat(
+        Some(FinalIndex::from_index(0)),
+        1,
+        EventPhase::FinalsRunning,
+        UnixMicros::from_micros(300),
+    );
+    assert_eq!(
+        (tracker.lifecycle, on_go.race_active, on_go.countdown),
+        (HeatLifecycle::Running, true, None)
+    );
+}
+
+#[test]
+fn race_start_promotes_to_running_on_direct_telemetry() {
+    let mut tracker = HeatTracker::new();
+    tracker.on_race_start();
+    assert!(push_snap(&mut tracker, 400, 1, 1, 1_500, false));
+
+    let direct_running = tracker.to_live_active_heat(
+        Some(FinalIndex::from_index(0)),
+        1,
+        EventPhase::FinalsRunning,
+        UnixMicros::from_micros(400),
+    );
+    assert_eq!(
+        (
+            tracker.lifecycle,
+            direct_running.race_active,
+            direct_running.countdown
+        ),
+        (HeatLifecycle::Running, true, None)
+    );
+}

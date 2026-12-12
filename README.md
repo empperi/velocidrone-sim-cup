@@ -9,11 +9,13 @@ Automated race management, live telemetry streaming, and multi-round season stan
 
 ## How to Host a Race (`vd-cli`)
 
-### 1. Build `vd-cli`
+### 1. Build `vd-cli` (embeds the Web UI & OBS overlay)
 ```bash
+npm --prefix web install
+npm --prefix web run build
 cargo build --release -p vd-cli
 ```
-The binary is output to `target/release/vd-cli` (`target\release\vd-cli.exe` on Windows).
+The binary is output to `target/release/vd-cli` (`target\release\vd-cli.exe` on Windows) with the Web UI and `/overlay` bundled inside (`rust-embed`, zero Node.js needed at runtime).
 
 ### 2. Configure Velocidrone
 In Velocidrone on the Race Manager machine (**Options -> Main Settings**):
@@ -70,6 +72,20 @@ cup_id = "2026-demo"
   vd-cli cup list --firebase-url "<rtdb-url>"
   ```
 - **Raw capture & protocol inspection:** `vd-cli capture` and `vd-cli inspect <capture.jsonl>`.
+
+### 6. OBS Broadcast Overlay
+`vd-cli` serves the transparent `1920×1080` broadcast overlay directly from its built-in HTTP/WebSocket server with zero extra setup:
+- **OBS Browser Source URL:** `http://127.0.0.1:9000/overlay` (Width `1920`, Height `1080`, Custom CSS left default — background is already transparent).
+- **Dynamic Broadcast Director (`?scene=auto`, default):** Automatically transitions across event stages from live `vd-cli` telemetry:
+  - **Pre-race Countdown (`5..1`):** Centered Race Start card with the upcoming heat's expected grid lineup.
+  - **Active Heat:** Left- or right-docked live position tower (`GREEN FLAG · RACING` on launch, then live placements, laps, elapsed race times, split gaps, and `+LAP` / `FINISH!` flashes).
+  - **Between Heats / Results Committed:** Automatically returns to centered **Time Trials Top-10** standings during Time Trials or the centered **Finals & Bump-Up Progression** bracket during Finals and Event Completed, then stays transparent in `LobbySetup` or when offline.
+- **Optional URL parameters:**
+  - `?scene=auto|hud|bracket|tt` — Lock to active-heat HUD only (`hud`), full A–Z Finals progression ladder (`bracket`), or Time Trials (`tt`).
+  - `?anchor=left|right` — Dock live heat tower on left (default) or right edge.
+  - `?scale=0.5..2.0` — Uniform overlay scale (default `1`).
+  - `?demo=1|countdown|tt|finals&bg=checker` — Preview any dynamic stage offline (`?demo=1` live heat, `?demo=countdown` pre-race countdown, `?demo=tt` Time Trials leaderboard, `?demo=finals` Finals progression) on a checkerboard transparency grid.
+  - `?source=local` / `?ws=ws://...` / `?rtdb=https://...` — Override telemetry transport.
 
 ---
 
