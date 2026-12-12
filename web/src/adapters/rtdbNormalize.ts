@@ -85,6 +85,7 @@ function normalizePilotHeatResult(value: unknown): unknown {
     ...value,
     position: orNull(value.position),
     totalTimeMs: orNull(value.totalTimeMs),
+    bestLapMs: orNull(value.bestLapMs),
   };
 }
 
@@ -168,6 +169,7 @@ function normalizeOverallStanding(value: unknown): unknown {
   return {
     ...value,
     uid: orNull(value.uid),
+    bestRaceLapMs: orNull(value.bestRaceLapMs),
   };
 }
 

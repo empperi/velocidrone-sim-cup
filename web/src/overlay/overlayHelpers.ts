@@ -9,21 +9,24 @@ import type { LiveBracketState } from '../generated/LiveBracketState';
 import type { LiveEventMeta } from '../generated/LiveEventMeta';
 import {
   formatFinalLabel,
+  isAllFinalsCompleted,
   resolveActiveFinalIndex,
   sortBracketNodes,
 } from '../viewHelpers';
 import {
   DEMO_ACTIVE_HEAT,
   DEMO_BRACKET_STATE,
+  DEMO_COMPLETED_BRACKET_STATE,
   DEMO_COUNTDOWN_HEAT,
   DEMO_EVENT_META,
+  DEMO_RESULTS_META,
   DEMO_TT_META,
 } from './overlayDemoData';
 
 /**
- * Explicit scene override selected via `?scene=auto|hud|bracket|tt`.
+ * Explicit scene override selected via `?scene=auto|hud|bracket|tt|results`.
  */
-export type OverlayScene = 'auto' | 'hud' | 'bracket' | 'tt';
+export type OverlayScene = 'auto' | 'hud' | 'bracket' | 'tt' | 'results';
 
 /**
  * Horizontal screen edge anchor for floating overlay cards.
@@ -39,12 +42,13 @@ export type OverlayDisplayMode =
   | 'heat-tower'
   | 'final-card'
   | 'tt-card'
-  | 'bracket-full';
+  | 'bracket-full'
+  | 'event-results';
 
 /**
  * Supported deterministic demo fixture presets for `?demo=...`.
  */
-export type OverlayDemoMode = false | 'heat' | 'countdown' | 'tt' | 'finals';
+export type OverlayDemoMode = false | 'heat' | 'countdown' | 'tt' | 'finals' | 'results';
 
 /**
  * Parsed and clamped OBS overlay layout/query options.
@@ -85,7 +89,7 @@ function nonEmpty(value: string | null | undefined): string | null {
 }
 
 function parseScene(raw: string | null): OverlayScene {
-  if (raw === 'hud' || raw === 'bracket' || raw === 'tt') {
+  if (raw === 'hud' || raw === 'bracket' || raw === 'tt' || raw === 'results') {
     return raw;
   }
   return 'auto';
@@ -111,7 +115,7 @@ function parseDemoMode(raw: string | null): OverlayDemoMode {
   if (raw === '1' || raw === 'true' || raw === 'heat') {
     return 'heat';
   }
-  if (raw === 'countdown' || raw === 'tt' || raw === 'finals') {
+  if (raw === 'countdown' || raw === 'tt' || raw === 'finals' || raw === 'results') {
     return raw;
   }
   return false;
@@ -174,6 +178,13 @@ function resolveHudMode(activeHeat: LiveActiveHeat | null): OverlayDisplayMode {
   return hasActiveHeatDisplay(activeHeat) ? 'heat-tower' : 'hidden';
 }
 
+function resolveFinalsAutoMode(bracket: LiveBracketState | null): OverlayDisplayMode {
+  if (!hasFinals(bracket)) {
+    return 'hidden';
+  }
+  return isAllFinalsCompleted(bracket) ? 'event-results' : 'bracket-full';
+}
+
 function resolveAutoMode(
   phase: EventPhase | null,
   bracket: LiveBracketState | null,
@@ -186,12 +197,29 @@ function resolveAutoMode(
     return 'heat-tower';
   }
   if (isFinalsPhase(phase)) {
-    return hasFinals(bracket) ? 'bracket-full' : 'hidden';
+    return resolveFinalsAutoMode(bracket);
   }
   if (phase === 'timeTrials') {
     return hasTimeTrials(bracket) ? 'tt-card' : 'hidden';
   }
   return 'hidden';
+}
+
+function resolveExplicitSceneMode(
+  scene: Exclude<OverlayScene, 'auto'>,
+  bracket: LiveBracketState | null,
+  activeHeat: LiveActiveHeat | null,
+): OverlayDisplayMode {
+  switch (scene) {
+    case 'hud':
+      return resolveHudMode(activeHeat);
+    case 'bracket':
+      return hasFinals(bracket) ? 'bracket-full' : 'hidden';
+    case 'tt':
+      return hasTimeTrials(bracket) ? 'tt-card' : 'hidden';
+    case 'results':
+      return hasFinals(bracket) ? 'event-results' : 'hidden';
+  }
 }
 
 /**
@@ -207,16 +235,17 @@ export function resolveOverlayMode(
   if (options.demo === false && status !== 'live') {
     return 'hidden';
   }
-  if (options.scene === 'hud') {
-    return resolveHudMode(activeHeat);
-  }
-  if (options.scene === 'bracket') {
-    return hasFinals(bracket) ? 'bracket-full' : 'hidden';
-  }
-  if (options.scene === 'tt') {
-    return hasTimeTrials(bracket) ? 'tt-card' : 'hidden';
+  if (options.scene !== 'auto') {
+    return resolveExplicitSceneMode(options.scene, bracket, activeHeat);
   }
   return resolveAutoMode(resolvePhase(meta, activeHeat), bracket, activeHeat);
+}
+
+function resolveDemoMeta(mode: Exclude<OverlayDemoMode, false>): LiveEventMeta {
+  if (mode === 'tt') {
+    return DEMO_TT_META;
+  }
+  return mode === 'results' ? DEMO_RESULTS_META : DEMO_EVENT_META;
 }
 
 function resolveDemoActiveHeat(mode: Exclude<OverlayDemoMode, false>): LiveActiveHeat | null {
@@ -244,8 +273,10 @@ export class DemoOverlayAdapter implements RaceFeedAdapter {
    */
   public subscribe(callbacks: RaceFeedCallbacks): () => void {
     callbacks.onConnectionChange(true);
-    callbacks.onMeta(this.mode === 'tt' ? DEMO_TT_META : DEMO_EVENT_META);
-    callbacks.onBracket(DEMO_BRACKET_STATE);
+    callbacks.onMeta(resolveDemoMeta(this.mode));
+    callbacks.onBracket(
+      this.mode === 'results' ? DEMO_COMPLETED_BRACKET_STATE : DEMO_BRACKET_STATE,
+    );
     callbacks.onActiveHeat(resolveDemoActiveHeat(this.mode));
     return (): void => undefined;
   }
@@ -363,4 +394,102 @@ export function formatHeatProgressPct(node: FinalBracketNode): number {
     return 0;
   }
   return Math.min(100, Math.round((node.heatsCompleted / node.heatsTotal) * 100));
+}
+
+/** Maximum rows rendered per page in `OverlayResultsCard` for `1920x1080` legibility. */
+export const OVERLAY_RESULTS_PAGE_SIZE = 16;
+
+/** Auto-rotation interval (ms) when post-finals overlay standings span multiple pages. */
+export const OVERLAY_RESULTS_PAGE_INTERVAL_MS = 9_000;
+
+/**
+ * Sliced page window metadata produced by {@link sliceOverlayPage}.
+ */
+export interface OverlayPageSlice<T> {
+  readonly items: readonly T[];
+  readonly pageIndex: number;
+  readonly pageCount: number;
+  readonly rangeStart: number;
+  readonly rangeEnd: number;
+}
+
+function normalizePageSize(rawSize: number): number {
+  return Number.isFinite(rawSize) ? Math.max(1, Math.floor(rawSize)) : OVERLAY_RESULTS_PAGE_SIZE;
+}
+
+/**
+ * Computes total pages needed to rotate through both primary and secondary standings lists.
+ */
+export function computeOverlayPageCount(
+  primaryCount: number,
+  secondaryCount: number,
+  pageSize = OVERLAY_RESULTS_PAGE_SIZE,
+): number {
+  const safeSize = normalizePageSize(pageSize);
+  const largestList = Math.max(0, primaryCount, secondaryCount);
+  return Math.max(1, Math.ceil(largestList / safeSize));
+}
+
+/**
+ * Slices one `16`-row window from `items`, wrapping `rawPageIndex` cleanly across pages.
+ */
+export function sliceOverlayPage<T>(
+  items: readonly T[],
+  rawPageIndex: number,
+  pageSize = OVERLAY_RESULTS_PAGE_SIZE,
+): OverlayPageSlice<T> {
+  const safeSize = normalizePageSize(pageSize);
+  const pageCount = Math.max(1, Math.ceil(items.length / safeSize));
+  const safeIndex = ((Math.trunc(rawPageIndex) % pageCount) + pageCount) % pageCount;
+  const startOffset = safeIndex * safeSize;
+  const pageItems = items.slice(startOffset, startOffset + safeSize);
+  if (pageItems.length === 0) {
+    return { items: [], pageIndex: safeIndex, pageCount, rangeStart: 0, rangeEnd: 0 };
+  }
+  return {
+    items: pageItems,
+    pageIndex: safeIndex,
+    pageCount,
+    rangeStart: startOffset + 1,
+    rangeEnd: startOffset + pageItems.length,
+  };
+}
+
+/** Maximum Finals nodes shown simultaneously in `OverlayBracketCard` for `1920x1080` legibility. */
+export const OVERLAY_MAX_VISIBLE_FINALS = 6;
+
+function resolveBracketAnchorPos(
+  ordered: readonly FinalBracketNode[],
+  activeFinalIndex: number | null,
+): number {
+  const activePos =
+    activeFinalIndex === null
+      ? -1
+      : ordered.findIndex((node) => node.finalIndex === activeFinalIndex);
+  if (activePos >= 0) {
+    return activePos;
+  }
+  const incompleteFlags = ordered.map((node) => !node.completed);
+  const lastIncompletePos = incompleteFlags.lastIndexOf(true);
+  return lastIncompletePos >= 0 ? lastIncompletePos : 0;
+}
+
+/**
+ * Selects a sliding window of up to `maxVisible` Finals so the active Final and
+ * the most recently completed lower Final remain visible together on `1920x1080`.
+ */
+export function selectOverlayBracketFinals(
+  finals: readonly FinalBracketNode[],
+  activeFinalIndex: number | null,
+  maxVisible = OVERLAY_MAX_VISIBLE_FINALS,
+): readonly FinalBracketNode[] {
+  const ordered = sortBracketNodes(finals);
+  const limit = Math.max(1, Math.floor(maxVisible));
+  if (ordered.length <= limit) {
+    return ordered;
+  }
+  const anchorPos = resolveBracketAnchorPos(ordered, activeFinalIndex);
+  const endPos = Math.min(ordered.length - 1, anchorPos + 1);
+  const startPos = Math.max(0, Math.min(ordered.length - limit, endPos - limit + 1));
+  return ordered.slice(startPos, startPos + limit);
 }

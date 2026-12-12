@@ -3,7 +3,9 @@ import { computed } from 'vue';
 import type { FinalBracketNode } from '../../generated/FinalBracketNode';
 import type { FinalPilotStanding } from '../../generated/FinalPilotStanding';
 import type { LiveEventMeta } from '../../generated/LiveEventMeta';
+import { selectOverlayBracketFinals } from '../../overlay/overlayHelpers';
 import {
+  formatFinalLabel,
   pilotRowKey,
   podiumRankClass,
   sortBracketNodes,
@@ -20,6 +22,29 @@ const props = defineProps<{
 
 const eventTitle = computed(() => props.meta?.title ?? 'Live Race Broadcast');
 const orderedFinals = computed(() => sortBracketNodes(props.finals));
+const visibleFinals = computed(() =>
+  selectOverlayBracketFinals(props.finals, props.activeFinalIndex),
+);
+
+function finalShortLetter(node: FinalBracketNode): string {
+  const label = node.label.trim();
+  const dashIdx = label.indexOf('-');
+  if (dashIdx > 0) {
+    return label.slice(0, dashIdx);
+  }
+  return formatFinalLabel(node.finalIndex).replace(/-Final$/, '');
+}
+
+const finalsRangeBadge = computed((): string => {
+  const total = orderedFinals.value.length;
+  const visible = visibleFinals.value;
+  const first = visible[0];
+  const last = visible[visible.length - 1];
+  if (first === undefined || last === undefined || visible.length >= total) {
+    return `${total} Finals`;
+  }
+  return `${finalShortLetter(first)}–${finalShortLetter(last)} · ${visible.length}/${total} Finals`;
+});
 const cardHeadline = computed(() => {
   const phase = props.meta?.phase;
   if (phase === 'eventCompleted') {
@@ -77,12 +102,14 @@ function showCutline(node: FinalBracketNode, idx: number): boolean {
           <span class="overlay-eyebrow">{{ eventTitle }}</span>
           <h2 class="overlay-card-title">{{ cardHeadline }}</h2>
         </div>
-        <span class="badge badge-active">{{ orderedFinals.length }} Finals</span>
+        <span class="badge badge-active" data-testid="overlay-bracket-window">
+          {{ finalsRangeBadge }}
+        </span>
       </header>
 
       <div class="overlay-bracket-grid">
         <article
-          v-for="node in orderedFinals"
+          v-for="node in visibleFinals"
           :key="node.finalIndex"
           class="overlay-bracket-node"
           :class="{

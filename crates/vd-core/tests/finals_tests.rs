@@ -140,3 +140,138 @@ fn cut_heat_and_dns_scoring_tie_breaks_and_advances_bump_ups() -> Result<(), Box
     assert!(matches!(err, Err(CoreError::FinalNotComplete(_))));
     Ok(())
 }
+
+type SnapRow = (&'static str, u32, u32, u32, u64, bool, u64);
+
+fn push_snap(tracker: &mut HeatTracker, ts: u64, rows: &[SnapRow]) {
+    let map = rows
+        .iter()
+        .map(|&(name, pos, lap, gate, ms, finished, uid)| {
+            (name.to_owned(), tel(pos, lap, gate, ms, finished, uid))
+        })
+        .collect();
+    tracker.on_race_data(UnixMicros::from_micros(ts), &map);
+}
+
+fn run_fast_b_final(
+    b_final: &FinalBracketNode,
+    config: &FinalsConfig,
+) -> BTreeMap<String, vd_types::PilotHeatResult> {
+    let mut b_heat = HeatTracker::new();
+    push_snap(
+        &mut b_heat,
+        50,
+        &[
+            ("Seed3", 1, 1, 1, 1_500, false, 3),
+            ("Seed4", 2, 1, 1, 1_600, false, 4),
+            ("Seed5", 3, 1, 1, 1_700, false, 5),
+        ],
+    );
+    push_snap(
+        &mut b_heat,
+        100,
+        &[
+            ("Seed3", 1, 2, 1, 16_000, false, 3),
+            ("Seed4", 2, 2, 1, 17_000, false, 4),
+            ("Seed5", 3, 2, 1, 18_000, false, 5),
+        ],
+    );
+    push_snap(
+        &mut b_heat,
+        200,
+        &[
+            ("Seed3", 1, 3, 1, 30_500, false, 3),
+            ("Seed4", 2, 3, 1, 34_000, false, 4),
+            ("Seed5", 3, 3, 1, 36_000, false, 5),
+        ],
+    );
+    push_snap(
+        &mut b_heat,
+        300,
+        &[
+            ("Seed3", 1, 3, 12, 47_500, true, 3),
+            ("Seed4", 2, 3, 12, 51_500, true, 4),
+            ("Seed5", 3, 3, 12, 54_500, true, 5),
+        ],
+    );
+    score_heat_pilots(b_final, &b_heat, 1, config)
+}
+
+fn run_fast_a_final(
+    a_final: &FinalBracketNode,
+    config: &FinalsConfig,
+) -> BTreeMap<String, vd_types::PilotHeatResult> {
+    let mut a_heat = HeatTracker::new();
+    push_snap(
+        &mut a_heat,
+        350,
+        &[
+            ("Seed1", 1, 1, 1, 1_500, false, 1),
+            ("Seed3", 2, 1, 1, 1_600, false, 3),
+        ],
+    );
+    push_snap(
+        &mut a_heat,
+        400,
+        &[
+            ("Seed1", 1, 2, 1, 15_000, false, 1),
+            ("Seed3", 2, 2, 1, 15_500, false, 3),
+        ],
+    );
+    push_snap(
+        &mut a_heat,
+        500,
+        &[
+            ("Seed1", 1, 2, 12, 30_000, true, 1),
+            ("Seed3", 2, 2, 12, 31_000, true, 3),
+        ],
+    );
+    score_heat_pilots(a_final, &a_heat, 1, config)
+}
+
+#[test]
+fn heat_results_and_overall_standings_track_fastest_race_lap_across_finals()
+-> Result<(), Box<dyn Error>> {
+    let entries = make_entries(&["Seed1", "Seed2", "Seed3", "Seed4", "Seed5", "Seed6"]);
+    let config = FinalsConfig {
+        target_group_size: 4,
+        heats_per_final: 1,
+        ..FinalsConfig::default()
+    };
+    let mut bracket = seed_bump_up_bracket(&entries, &config)?;
+
+    let b_res = run_fast_b_final(&bracket[1], &config);
+    assert_eq!(
+        b_res["Seed3"].best_lap_ms,
+        Some(RaceTimeMs::from_millis(14_500))
+    );
+    assert_eq!(b_res["Seed6"].best_lap_ms, None);
+    apply_heat_results_to_final(&mut bracket[1], &b_res, &config);
+    advance_bump_ups(&mut bracket, 1, &config);
+
+    let a_res = run_fast_a_final(&bracket[0], &config);
+    apply_heat_results_to_final(&mut bracket[0], &a_res, &config);
+
+    let exported = build_event_result(
+        EventConfig {
+            event_id: "01".to_owned(),
+            title: "Round 1".to_owned(),
+            track_name: "Stadium".to_owned(),
+            finals: config,
+        },
+        UnixMicros::from_micros(999),
+        entries,
+        bracket,
+    )?;
+    let lap_of = |name: &str| {
+        exported
+            .overall_standings
+            .iter()
+            .find(|r| r.pilot_name == name)
+            .and_then(|r| r.best_race_lap_ms)
+    };
+    assert_eq!(lap_of("Seed3"), Some(RaceTimeMs::from_millis(14_500)));
+    assert_eq!(lap_of("Seed1"), Some(RaceTimeMs::from_millis(15_000)));
+    assert_eq!(lap_of("Seed6"), None);
+    Ok(())
+}

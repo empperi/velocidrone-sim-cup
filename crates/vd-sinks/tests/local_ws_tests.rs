@@ -288,8 +288,14 @@ fn cache_control_for_path_marks_hashed_assets_immutable_and_others_no_cache() {
         cache_control_for_path("assets/style-456.css"),
         "public, max-age=31536000, immutable"
     );
-    assert_eq!(cache_control_for_path("index.html"), "no-cache");
-    assert_eq!(cache_control_for_path("favicon.ico"), "no-cache");
+    assert_eq!(
+        cache_control_for_path("index.html"),
+        "no-store, no-cache, must-revalidate"
+    );
+    assert_eq!(
+        cache_control_for_path("favicon.ico"),
+        "no-store, no-cache, must-revalidate"
+    );
 }
 
 #[test]
@@ -335,7 +341,7 @@ async fn assert_overlay_response(resp: reqwest::Response) -> Result<(), String> 
         resp.headers()
             .get("cache-control")
             .and_then(|v| v.to_str().ok()),
-        Some("no-cache")
+        Some("no-store, no-cache, must-revalidate")
     );
     Ok(())
 }

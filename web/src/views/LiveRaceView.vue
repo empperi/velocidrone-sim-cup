@@ -4,6 +4,7 @@ import { useDefaultRtdbUrl } from '../adapters/firebaseHostingConfig';
 import type { RaceFeedAdapter } from '../adapters/types';
 import { formatRaceTimeMs } from '../clock';
 import ActiveHeatTable from '../components/ActiveHeatTable.vue';
+import FinalRaceSummary from '../components/FinalRaceSummary.vue';
 import FinalsBracketGrid from '../components/FinalsBracketGrid.vue';
 import TimeTrialTable from '../components/TimeTrialTable.vue';
 import { selectLiveAdapter, useLiveRaceFeed } from '../composables/useLiveRaceFeed';
@@ -13,6 +14,7 @@ import {
   eventPhaseStepIndex,
   formatEventPhase,
   formatTimeTrialMetric,
+  isAllFinalsCompleted,
   pilotRowKey,
   podiumRankClass,
   resolveActiveFinalIndex,
@@ -76,6 +78,7 @@ const stagingFinalNode = computed<FinalBracketNode | null>(() => {
 const completedFinalsCount = computed(
   () => (bracket.value?.finals ?? []).filter((node) => node.completed).length,
 );
+const allFinalsCompleted = computed<boolean>(() => isAllFinalsCompleted(bracket.value));
 
 const orderedTimeTrials = computed(() => sortTimeTrialEntries(bracket.value?.timeTrials ?? []));
 const ttLeader = computed(() => orderedTimeTrials.value[0] ?? null);
@@ -138,10 +141,19 @@ function stepClass(step: number): string {
               </template>
             </div>
           </div>
-          <span class="badge badge-live">
-            <span class="live-dot" />
-            Live
-          </span>
+          <div class="badge-group">
+            <span
+              v-if="allFinalsCompleted && !isHeatLive"
+              class="badge badge-amber"
+              data-testid="pending-commit-badge"
+            >
+              All Finals Complete · Pending Commit
+            </span>
+            <span class="badge badge-live">
+              <span class="live-dot" />
+              Live
+            </span>
+          </div>
         </div>
 
         <ol class="phase-stepper" aria-label="Event phase progress">
@@ -159,6 +171,12 @@ function stepClass(step: number): string {
 
       <template v-if="isFinalsPhase">
         <ActiveHeatTable v-if="isHeatLive && activeHeat !== null" :heat="activeHeat" />
+
+        <FinalRaceSummary
+          v-else-if="allFinalsCompleted && bracket !== null"
+          :finals="bracket.finals"
+          :time-trials="bracket.timeTrials"
+        />
 
         <div v-else-if="stagingFinalNode !== null" class="live-staging-deck">
           <section class="panel" data-testid="staging-lineup-panel">
@@ -246,7 +264,7 @@ function stepClass(step: number): string {
         />
 
         <TimeTrialTable
-          v-if="bracket !== null && bracket.timeTrials.length > 0"
+          v-if="!(allFinalsCompleted && !isHeatLive) && bracket !== null && bracket.timeTrials.length > 0"
           :entries="bracket.timeTrials"
           :collapsible="true"
           :default-collapsed="true"

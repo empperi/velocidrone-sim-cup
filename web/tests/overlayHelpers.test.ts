@@ -7,16 +7,23 @@ import type { LiveEventMeta } from '../src/generated/LiveEventMeta';
 import {
   DEMO_ACTIVE_HEAT,
   DEMO_BRACKET_STATE,
+  DEMO_COMPLETED_BRACKET_STATE,
   DEMO_COUNTDOWN_HEAT,
   DEMO_EVENT_META,
+  DEMO_RESULTS_META,
   DEMO_TT_META,
 } from '../src/overlay/overlayDemoData';
 import {
+  computeOverlayPageCount,
   DemoOverlayAdapter,
+  OVERLAY_MAX_VISIBLE_FINALS,
+  OVERLAY_RESULTS_PAGE_SIZE,
   parseOverlayOptions,
   resolveOverlayMode,
   resolveOverlayTransport,
   selectOverlayAdapter,
+  selectOverlayBracketFinals,
+  sliceOverlayPage,
 } from '../src/overlay/overlayHelpers';
 
 function makeMeta(phase: LiveEventMeta['phase'], active = true): LiveEventMeta {
@@ -84,7 +91,10 @@ describe('parseOverlayOptions', () => {
     });
     expect(parseOverlayOptions('?demo=tt').demo).toBe('tt');
     expect(parseOverlayOptions('?demo=finals').demo).toBe('finals');
+    expect(parseOverlayOptions('?demo=results').demo).toBe('results');
     expect(parseOverlayOptions('?demo=heat').demo).toBe('heat');
+
+    expect(parseOverlayOptions('?scene=results').scene).toBe('results');
 
     expect(parseOverlayOptions('?scene=hud&scale=4.5')).toEqual({
       scene: 'hud',
@@ -124,9 +134,12 @@ describe('resolveOverlayMode', () => {
     expect(
       resolveOverlayMode(parseOverlayOptions('?demo=finals'), 'offline', DEMO_EVENT_META, DEMO_BRACKET_STATE, null),
     ).toBe('bracket-full');
+    expect(
+      resolveOverlayMode(parseOverlayOptions('?demo=results'), 'offline', DEMO_RESULTS_META, DEMO_COMPLETED_BRACKET_STATE, null),
+    ).toBe('event-results');
   });
 
-  it('respects explicit ?scene=bracket and ?scene=tt overrides', () => {
+  it('respects explicit ?scene=bracket, ?scene=tt, and ?scene=results overrides', () => {
     const bracketOpts = parseOverlayOptions('?scene=bracket');
     expect(
       resolveOverlayMode(bracketOpts, 'live', DEMO_EVENT_META, DEMO_BRACKET_STATE, DEMO_ACTIVE_HEAT),
@@ -141,6 +154,14 @@ describe('resolveOverlayMode', () => {
     ).toBe('tt-card');
     expect(
       resolveOverlayMode(ttOpts, 'live', DEMO_EVENT_META, emptyBracket, DEMO_ACTIVE_HEAT),
+    ).toBe('hidden');
+
+    const resultsOpts = parseOverlayOptions('?scene=results');
+    expect(
+      resolveOverlayMode(resultsOpts, 'live', DEMO_RESULTS_META, DEMO_COMPLETED_BRACKET_STATE, null),
+    ).toBe('event-results');
+    expect(
+      resolveOverlayMode(resultsOpts, 'live', DEMO_EVENT_META, emptyBracket, null),
     ).toBe('hidden');
   });
 
@@ -214,6 +235,24 @@ describe('resolveOverlayMode', () => {
         null,
       ),
     ).toBe('bracket-full');
+    expect(
+      resolveOverlayMode(
+        defaultOpts,
+        'live',
+        makeMeta('finalsRunning'),
+        DEMO_COMPLETED_BRACKET_STATE,
+        null,
+      ),
+    ).toBe('event-results');
+    expect(
+      resolveOverlayMode(
+        defaultOpts,
+        'live',
+        makeMeta('eventCompleted'),
+        DEMO_COMPLETED_BRACKET_STATE,
+        null,
+      ),
+    ).toBe('event-results');
     expect(
       resolveOverlayMode(
         defaultOpts,
@@ -311,6 +350,19 @@ describe('DemoOverlayAdapter & selectOverlayAdapter', () => {
       onConnectionChange: () => undefined,
     });
     expect(finalsHeats).toEqual([null]);
+
+    const resultsMetas: LiveEventMeta[] = [];
+    const resultsBrackets: LiveBracketState[] = [];
+    const resultsHeats: Array<LiveActiveHeat | null> = [];
+    new DemoOverlayAdapter('results').subscribe({
+      onMeta: (m) => resultsMetas.push(m),
+      onBracket: (b) => resultsBrackets.push(b),
+      onActiveHeat: (h) => resultsHeats.push(h),
+      onConnectionChange: () => undefined,
+    });
+    expect(resultsMetas).toEqual([DEMO_RESULTS_META]);
+    expect(resultsBrackets).toEqual([DEMO_COMPLETED_BRACKET_STATE]);
+    expect(resultsHeats).toEqual([null]);
   });
 
   it('selects Demo, explicit ?ws, ?source=local, ?rtdb/envRtdbUrl, or host-matched WebSocket', () => {
@@ -360,5 +412,97 @@ describe('DemoOverlayAdapter & selectOverlayAdapter', () => {
       url: 'wss://cup.example.com/ws',
     });
     expect(selectOverlayAdapter('', vdLocation)).toBeInstanceOf(LocalWebSocketAdapter);
+  });
+});
+
+describe('overlay results pagination helpers', () => {
+  it('computes total page count across asymmetric primary and secondary lists', () => {
+    expect(OVERLAY_RESULTS_PAGE_SIZE).toBe(16);
+    expect(computeOverlayPageCount(0, 0)).toBe(1);
+    expect(computeOverlayPageCount(6, 6)).toBe(1);
+    expect(computeOverlayPageCount(16, 16)).toBe(1);
+    expect(computeOverlayPageCount(17, 10)).toBe(2);
+    expect(computeOverlayPageCount(32, 32)).toBe(2);
+    expect(computeOverlayPageCount(40, 12)).toBe(3);
+    expect(computeOverlayPageCount(10, 40)).toBe(3);
+  });
+
+  it('slices 16-row pages cleanly and wraps indices for shorter lists', () => {
+    const pilots = Array.from({ length: 32 }, (_, idx) => `Pilot-${idx + 1}`);
+    const page1 = sliceOverlayPage(pilots, 0);
+    expect(page1.pageIndex).toBe(0);
+    expect(page1.pageCount).toBe(2);
+    expect(page1.rangeStart).toBe(1);
+    expect(page1.rangeEnd).toBe(16);
+    expect(page1.items[0]).toBe('Pilot-1');
+    expect(page1.items[15]).toBe('Pilot-16');
+
+    const page2 = sliceOverlayPage(pilots, 1);
+    expect(page2.rangeStart).toBe(17);
+    expect(page2.rangeEnd).toBe(32);
+    expect(page2.items).toHaveLength(16);
+    expect(page2.items[0]).toBe('Pilot-17');
+    expect(page2.items[15]).toBe('Pilot-32');
+
+    // Shorter secondary list wraps onto its single page without going blank on page 2
+    const shortTt = Array.from({ length: 12 }, (_, idx) => `TT-${idx + 1}`);
+    const wrappedTt = sliceOverlayPage(shortTt, 1);
+    expect(wrappedTt.pageIndex).toBe(0);
+    expect(wrappedTt.pageCount).toBe(1);
+    expect(wrappedTt.items).toHaveLength(12);
+    expect(wrappedTt.rangeStart).toBe(1);
+    expect(wrappedTt.rangeEnd).toBe(12);
+  });
+});
+
+describe('selectOverlayBracketFinals', () => {
+  function makeFinals(total: number, completedFromIndex: number): LiveBracketState['finals'] {
+    return Array.from({ length: total }, (_, idx) => ({
+      finalIndex: idx,
+      label: `${String.fromCharCode(65 + idx)}-Final`,
+      heatsTotal: 1,
+      heatsCompleted: idx >= completedFromIndex ? 1 : 0,
+      advanceCount: idx === 0 ? 0 : 2,
+      completed: idx >= completedFromIndex,
+      standings: [],
+    }));
+  }
+
+  function letters(nodes: ReturnType<typeof selectOverlayBracketFinals>): string[] {
+    return nodes.map((node) => node.label.slice(0, 1));
+  }
+
+  it('caps large brackets to 6 Finals keeping active Final and recently completed lower Final visible', () => {
+    expect(OVERLAY_MAX_VISIBLE_FINALS).toBe(6);
+
+    // 6 or fewer finals -> all shown
+    expect(letters(selectOverlayBracketFinals(makeFinals(6, 6), 5))).toEqual([
+      'A',
+      'B',
+      'C',
+      'D',
+      'E',
+      'F',
+    ]);
+
+    // 8 Finals (A..H): starts at C..H -> shifts smoothly once F becomes active so G stays visible
+    const eightFinalsAtH = makeFinals(8, 8);
+    expect(letters(selectOverlayBracketFinals(eightFinalsAtH, null))).toEqual(['C', 'D', 'E', 'F', 'G', 'H']);
+    expect(letters(selectOverlayBracketFinals(eightFinalsAtH, 7))).toEqual(['C', 'D', 'E', 'F', 'G', 'H']);
+
+    const eightAtG = makeFinals(8, 7);
+    expect(letters(selectOverlayBracketFinals(eightAtG, 6))).toEqual(['C', 'D', 'E', 'F', 'G', 'H']);
+
+    const eightAtF = makeFinals(8, 6);
+    expect(letters(selectOverlayBracketFinals(eightAtF, 5))).toEqual(['B', 'C', 'D', 'E', 'F', 'G']);
+
+    const eightAtE = makeFinals(8, 5);
+    expect(letters(selectOverlayBracketFinals(eightAtE, 4))).toEqual(['A', 'B', 'C', 'D', 'E', 'F']);
+    expect(letters(selectOverlayBracketFinals(makeFinals(8, 1), 0))).toEqual(['A', 'B', 'C', 'D', 'E', 'F']);
+    expect(letters(selectOverlayBracketFinals(makeFinals(8, 0), null))).toEqual(['A', 'B', 'C', 'D', 'E', 'F']);
+
+    // 12 Finals (A..L): starts G..L, steps up cleanly to A..F
+    expect(letters(selectOverlayBracketFinals(makeFinals(12, 12), 11))).toEqual(['G', 'H', 'I', 'J', 'K', 'L']);
+    expect(letters(selectOverlayBracketFinals(makeFinals(12, 10), 9))).toEqual(['F', 'G', 'H', 'I', 'J', 'K']);
   });
 });

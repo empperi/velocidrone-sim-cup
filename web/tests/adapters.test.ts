@@ -406,6 +406,7 @@ describe('FirebaseRtdbAdapter & FakeRaceFeedAdapter', () => {
     expect(standing.uid).toBeNull();
     expect(requireDefined(standing.heatResults[0]).position).toBeNull();
     expect(requireDefined(standing.heatResults[0]).totalTimeMs).toBeNull();
+    expect(requireDefined(standing.heatResults[0]).bestLapMs).toBeNull();
   });
 
   it('normalizes numeric-keyed RTDB active_heat objects with nullable defaults', () => {
@@ -547,6 +548,7 @@ const SAMPLE_EVENT_RESULT: EventResult = {
       timeTrialRank: 1,
       finalReached: 0,
       finalPoints: 10,
+      bestRaceLapMs: 17_840,
     },
   ],
 };
@@ -623,11 +625,134 @@ describe('CupConfig and RTDB normalization', () => {
         },
       }),
     );
-    expect(normalizedRace).not.toBeNull();
-    expect(normalizedRace?.event.finals.pointsTable).toEqual([]);
-    expect(normalizedRace?.timeTrials).toEqual([]);
-    expect(normalizedRace?.finals).toEqual([]);
-    expect(normalizedRace?.overallStandings[0]?.uid).toBeNull();
+    const parsedRace = requireDefined(normalizedRace ?? undefined);
+    expect(parsedRace.event.finals.pointsTable).toEqual([]);
+    expect(parsedRace.timeTrials).toEqual([]);
+    expect(parsedRace.finals).toEqual([]);
+    expect(requireDefined(parsedRace.overallStandings[0]).uid).toBeNull();
+    expect(requireDefined(parsedRace.overallStandings[0]).bestRaceLapMs).toBeNull();
+  });
+
+  it('parses legacy omitted and populated numeric bestLapMs / bestRaceLapMs fields', () => {
+    const legacyResult = parseEventResult({
+      ...SAMPLE_EVENT_RESULT,
+      finals: [
+        {
+          finalIndex: 0,
+          label: 'A-Final',
+          heatsTotal: 1,
+          heatsCompleted: 1,
+          advanceCount: 0,
+          completed: true,
+          standings: [
+            {
+              pilotName: 'VortexFPV',
+              uid: 1001,
+              timeTrialRank: 1,
+              origin: 'directSeed',
+              heatResults: [
+                {
+                  heatNumber: 1,
+                  position: 1,
+                  points: 10,
+                  totalTimeMs: 52_000,
+                  lapsCompleted: 3,
+                  gateReached: 18,
+                  finished: true,
+                  dns: false,
+                },
+              ],
+              totalPoints: 10,
+              rankInFinal: 1,
+              advanced: false,
+            },
+          ],
+        },
+      ],
+      overallStandings: [
+        {
+          overallRank: 1,
+          pilotName: 'VortexFPV',
+          uid: 1001,
+          timeTrialRank: 1,
+          finalReached: 0,
+          finalPoints: 10,
+        },
+      ],
+    });
+    const legacyParsed = requireDefined(legacyResult ?? undefined);
+    const legacyHeat = requireDefined(
+      requireDefined(requireDefined(legacyParsed.finals[0]).standings[0]).heatResults[0],
+    );
+    expect(legacyHeat.bestLapMs).toBeNull();
+    expect(requireDefined(legacyParsed.overallStandings[0]).bestRaceLapMs).toBeNull();
+
+    const populatedResult = parseEventResult({
+      ...SAMPLE_EVENT_RESULT,
+      finals: [
+        {
+          finalIndex: 0,
+          label: 'A-Final',
+          heatsTotal: 1,
+          heatsCompleted: 1,
+          advanceCount: 0,
+          completed: true,
+          standings: [
+            {
+              pilotName: 'VortexFPV',
+              uid: 1001,
+              timeTrialRank: 1,
+              origin: 'directSeed',
+              heatResults: [
+                {
+                  heatNumber: 1,
+                  position: 1,
+                  points: 10,
+                  totalTimeMs: 52_000,
+                  lapsCompleted: 3,
+                  gateReached: 18,
+                  finished: true,
+                  dns: false,
+                  bestLapMs: 17_125,
+                },
+              ],
+              totalPoints: 10,
+              rankInFinal: 1,
+              advanced: false,
+            },
+          ],
+        },
+      ],
+      overallStandings: [
+        {
+          overallRank: 1,
+          pilotName: 'VortexFPV',
+          uid: 1001,
+          timeTrialRank: 1,
+          finalReached: 0,
+          finalPoints: 10,
+          bestRaceLapMs: 17_125,
+        },
+      ],
+    });
+    const populatedParsed = requireDefined(populatedResult ?? undefined);
+    const populatedHeat = requireDefined(
+      requireDefined(requireDefined(populatedParsed.finals[0]).standings[0]).heatResults[0],
+    );
+    expect(populatedHeat.bestLapMs).toBe(17_125);
+    expect(requireDefined(populatedParsed.overallStandings[0]).bestRaceLapMs).toBe(17_125);
+
+    expect(
+      parseEventResult({
+        ...SAMPLE_EVENT_RESULT,
+        overallStandings: [
+          {
+            ...SAMPLE_EVENT_RESULT.overallStandings[0],
+            bestRaceLapMs: 'bad',
+          },
+        ],
+      }),
+    ).toBeNull();
   });
 });
 

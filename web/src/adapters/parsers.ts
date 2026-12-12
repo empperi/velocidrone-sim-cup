@@ -35,6 +35,13 @@ function isNullableNumber(value: unknown): value is number | null {
   return value === null || isFiniteNumber(value);
 }
 
+function parseOptionalNullableLapMs(value: unknown): number | null | undefined {
+  if (value === undefined) {
+    return null;
+  }
+  return isNullableNumber(value) ? value : undefined;
+}
+
 function parseEventPhase(value: unknown): EventPhase | null {
   if (typeof value !== 'string') {
     return null;
@@ -143,10 +150,12 @@ function parseTimeTrialEntry(value: unknown): TimeTrialEntry | null {
 
 function parseHeatOptionalTimes(
   value: Record<string, unknown>,
-): Pick<PilotHeatResult, 'position' | 'totalTimeMs' | 'finished' | 'dns'> | null {
+): Pick<PilotHeatResult, 'position' | 'totalTimeMs' | 'finished' | 'dns' | 'bestLapMs'> | null {
+  const bestLapMs = parseOptionalNullableLapMs(value.bestLapMs);
   if (
     !isNullableNumber(value.position) ||
     !isNullableNumber(value.totalTimeMs) ||
+    bestLapMs === undefined ||
     typeof value.finished !== 'boolean' ||
     typeof value.dns !== 'boolean'
   ) {
@@ -157,6 +166,7 @@ function parseHeatOptionalTimes(
     totalTimeMs: value.totalTimeMs,
     finished: value.finished,
     dns: value.dns,
+    bestLapMs,
   };
 }
 
@@ -516,11 +526,13 @@ function parseOverallStanding(value: unknown): OverallStanding | null {
     return null;
   }
   const points = parseOverallStandingPoints(value);
+  const bestRaceLapMs = parseOptionalNullableLapMs(value.bestRaceLapMs);
   if (
     !isFiniteNumber(value.overallRank) ||
     typeof value.pilotName !== 'string' ||
     !isNullableNumber(value.uid) ||
-    points === null
+    points === null ||
+    bestRaceLapMs === undefined
   ) {
     return null;
   }
@@ -529,6 +541,7 @@ function parseOverallStanding(value: unknown): OverallStanding | null {
     pilotName: value.pilotName,
     uid: value.uid,
     ...points,
+    bestRaceLapMs,
   };
 }
 

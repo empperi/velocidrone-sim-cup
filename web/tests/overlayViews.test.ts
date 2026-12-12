@@ -6,7 +6,11 @@ import { FakeRaceFeedAdapter } from '../src/adapters/fakeAdapter';
 import type { LiveActiveHeat } from '../src/generated/LiveActiveHeat';
 import type { LiveBracketState } from '../src/generated/LiveBracketState';
 import type { LiveEventMeta } from '../src/generated/LiveEventMeta';
-import { DEMO_BRACKET_STATE, DEMO_EVENT_META } from '../src/overlay/overlayDemoData';
+import {
+  DEMO_BRACKET_STATE,
+  DEMO_COMPLETED_BRACKET_STATE,
+  DEMO_EVENT_META,
+} from '../src/overlay/overlayDemoData';
 import { createAppRouter } from '../src/router';
 import OverlayView from '../src/views/OverlayView.vue';
 
@@ -323,6 +327,133 @@ describe('OverlayView', () => {
 
     const finalsDemo = mount(OverlayView, { props: { search: '?demo=finals' } });
     expect(finalsDemo.find('[data-testid="overlay-bracket-card"]').text()).toContain('FINALS & PROGRESSION');
+
+    const resultsDemo = mount(OverlayView, { props: { search: '?demo=results' } });
+    expect(resultsDemo.find('[data-testid="overlay-stage"]').attributes('data-display-mode')).toBe(
+      'event-results',
+    );
+    const resultsCard = resultsDemo.find('[data-testid="overlay-results-card"]');
+    expect(resultsCard.exists()).toBe(true);
+    expect(resultsCard.text()).toContain('FINAL RACE STANDINGS');
+    expect(resultsCard.text()).toContain('VortexFPV');
+    expect(resultsCard.find('[data-testid="overlay-fastest-lap-callout"]').text()).toContain(
+      'KestrelRacer',
+    );
+    expect(resultsCard.find('[data-testid="overlay-fastest-lap-callout"]').text()).toContain(
+      '16.890s',
+    );
+    expect(resultsCard.find('[data-fastest-lap="true"]').text()).toContain('KestrelRacer');
+    expect(resultsCard.find('[data-testid="overlay-results-tt"]').text()).toContain('52.410s');
+    expect(resultsCard.find('[data-testid="overlay-results-tt"]').text()).toContain('17.280s');
+  });
+
+  it('auto-switches to event-results when all Finals complete with no active heat', async () => {
+    const adapter = new FakeRaceFeedAdapter();
+    const wrapper = mount(OverlayView, {
+      props: { adapter, search: '' },
+    });
+
+    adapter.emitConnectionChange(true);
+    adapter.emitMeta(makeMeta('finalsRunning', true));
+    adapter.emitBracket(DEMO_COMPLETED_BRACKET_STATE);
+    adapter.emitActiveHeat(null);
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.find('[data-testid="overlay-stage"]').attributes('data-display-mode')).toBe(
+      'event-results',
+    );
+    const resultsCard = wrapper.find('[data-testid="overlay-results-card"]');
+    expect(resultsCard.exists()).toBe(true);
+    expect(resultsCard.find('[data-fastest-lap="true"]').text()).toContain('KestrelRacer');
+    expect(resultsCard.find('[data-testid="overlay-results-page"]').exists()).toBe(false);
+  });
+
+  it('auto-pages cleanly across 32 pilots in 2 pages every 9s while keeping header fastest-lap callout', async () => {
+    vi.useFakeTimers();
+    const entries = Array.from({ length: 32 }, (_, idx) => ({
+      rank: idx + 1,
+      pilotName: `Pilot-${idx + 1}`,
+      uid: 3000 + idx,
+      metric: { kind: 'threeConsecutive' as const, totalMs: 50_000 + idx * 100 },
+      bestLapMs: 16_500 + idx * 20,
+      runsCount: 3,
+      achievedAt: 100_000 + idx * 1_000,
+    }));
+    const standings = entries.map((entry, idx) => ({
+      pilotName: entry.pilotName,
+      uid: entry.uid,
+      timeTrialRank: entry.rank,
+      origin: 'directSeed' as const,
+      heatResults: [
+        {
+          heatNumber: 1,
+          position: idx + 1,
+          points: Math.max(1, 32 - idx),
+          totalTimeMs: 51_000 + idx * 200,
+          lapsCompleted: 3,
+          gateReached: 18,
+          finished: true,
+          dns: false,
+          // Pilot-28 (idx === 27) sets overall fastest race lap on Page 2
+          bestLapMs: idx === 27 ? 15_432 : 16_800 + idx * 25,
+        },
+      ],
+      totalPoints: Math.max(1, 32 - idx),
+      rankInFinal: idx + 1,
+      advanced: false,
+    }));
+    const largeBracket: LiveBracketState = {
+      timeTrials: entries,
+      finals: [
+        {
+          finalIndex: 0,
+          label: 'A-Final',
+          heatsTotal: 1,
+          heatsCompleted: 1,
+          advanceCount: 0,
+          completed: true,
+          standings,
+        },
+      ],
+      updatedAt: 1_700_000_000_000_000,
+    };
+
+    try {
+      const adapter = new FakeRaceFeedAdapter();
+      const wrapper = mount(OverlayView, {
+        props: { adapter, search: '' },
+      });
+
+      adapter.emitConnectionChange(true);
+      adapter.emitMeta(makeMeta('finalsRunning', true));
+      adapter.emitBracket(largeBracket);
+      adapter.emitActiveHeat(null);
+      await wrapper.vm.$nextTick();
+
+      const card = wrapper.find('[data-testid="overlay-results-card"]');
+      expect(card.find('[data-testid="overlay-results-page"]').text()).toBe('Page 1/2');
+      expect(card.find('[data-testid="overlay-fastest-lap-callout"]').text()).toContain('Pilot-28');
+      expect(card.find('[data-testid="overlay-fastest-lap-callout"]').text()).toContain('15.432s');
+      expect(card.text()).toContain('Pilot-16');
+      expect(card.text()).not.toContain('Pilot-17');
+
+      vi.advanceTimersByTime(9_000);
+      await wrapper.vm.$nextTick();
+      expect(card.find('[data-testid="overlay-results-page"]').text()).toBe('Page 2/2');
+      expect(card.text()).toContain('Pilot-17');
+      expect(card.text()).toContain('Pilot-32');
+      expect(card.find('[data-fastest-lap="true"]').text()).toContain('Pilot-28');
+      expect(card.text()).not.toContain('Pilot-16');
+
+      vi.advanceTimersByTime(9_000);
+      await wrapper.vm.$nextTick();
+      expect(card.find('[data-testid="overlay-results-page"]').text()).toBe('Page 1/2');
+      expect(card.text()).toContain('Pilot-16');
+
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('renders full A-Z bracket ladder when ?scene=bracket is requested', async () => {
@@ -336,6 +467,64 @@ describe('OverlayView', () => {
     expect(bracketCard.text()).toContain('B-Final');
     expect(bracketCard.text()).toContain('Top 1 Advance');
     expect(bracketCard.find('[data-final-state="active"]').text()).toContain('B-Final');
+  });
+
+  it('caps large brackets at 6 visible Finals and slides C..H -> B..G -> A..F as Finals progress', async () => {
+    const buildFinals = (completedFrom: number): LiveBracketState['finals'] =>
+      Array.from({ length: 8 }, (_, idx) => ({
+        finalIndex: idx,
+        label: `${String.fromCharCode(65 + idx)}-Final`,
+        heatsTotal: 1,
+        heatsCompleted: idx >= completedFrom ? 1 : 0,
+        advanceCount: idx === 0 ? 0 : 2,
+        completed: idx >= completedFrom,
+        standings: [
+          {
+            pilotName: `Winner-${String.fromCharCode(65 + idx)}`,
+            uid: 5000 + idx,
+            timeTrialRank: idx + 1,
+            origin: 'directSeed' as const,
+            heatResults: [],
+            totalPoints: idx >= completedFrom ? 10 : 0,
+            rankInFinal: 1,
+            advanced: false,
+          },
+        ],
+      }));
+
+    const adapter = new FakeRaceFeedAdapter();
+    const wrapper = mount(OverlayView, {
+      props: { adapter, search: '' },
+    });
+
+    adapter.emitConnectionChange(true);
+    adapter.emitMeta(makeMeta('finalsRunning', true));
+    adapter.emitBracket({ timeTrials: [], finals: buildFinals(8), updatedAt: 1_700_000_000_000_000 });
+    adapter.emitActiveHeat(null);
+    await wrapper.vm.$nextTick();
+
+    const bracketCard = wrapper.find('[data-testid="overlay-bracket-card"]');
+    expect(bracketCard.find('[data-testid="overlay-bracket-window"]').text()).toBe('C–H · 6/8 Finals');
+    expect(bracketCard.findAll('.overlay-bracket-node')).toHaveLength(6);
+    expect(bracketCard.text()).toContain('C-Final');
+    expect(bracketCard.text()).toContain('H-Final');
+    expect(bracketCard.text()).not.toContain('A-Final');
+
+    // G completes -> F is next, window slides to B..G keeping G's results visible
+    adapter.emitBracket({ timeTrials: [], finals: buildFinals(6), updatedAt: 1_700_000_000_001_000 });
+    await wrapper.vm.$nextTick();
+    expect(bracketCard.find('[data-testid="overlay-bracket-window"]').text()).toBe('B–G · 6/8 Finals');
+    expect(bracketCard.text()).toContain('B-Final');
+    expect(bracketCard.text()).toContain('G-Final');
+    expect(bracketCard.text()).not.toContain('H-Final');
+
+    // F completes -> E is next, window slides to A..F
+    adapter.emitBracket({ timeTrials: [], finals: buildFinals(5), updatedAt: 1_700_000_000_002_000 });
+    await wrapper.vm.$nextTick();
+    expect(bracketCard.find('[data-testid="overlay-bracket-window"]').text()).toBe('A–F · 6/8 Finals');
+    expect(bracketCard.text()).toContain('A-Final');
+    expect(bracketCard.text()).toContain('F-Final');
+    expect(bracketCard.text()).not.toContain('G-Final');
   });
 });
 

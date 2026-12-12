@@ -5,10 +5,12 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, Wrap};
-use vd_core::{EventState, HeatLifecycle, PilotHeatState, compute_final_sizes};
+use vd_core::{
+    EventState, HeatLifecycle, PilotHeatState, collect_overall_standings, compute_final_sizes,
+};
 use vd_types::{
-    DirectorAlert, EventPhase, FinalBracketNode, FinalPilotStanding, FinalSlotOrigin, RaceTimeMs,
-    TimeTrialEntry, TimeTrialMetric,
+    DirectorAlert, EventPhase, FinalBracketNode, FinalPilotStanding, FinalSlotOrigin,
+    OverallStanding, RaceTimeMs, TimeTrialEntry, TimeTrialMetric,
 };
 
 use crate::session::{ConnectionStatus, SessionSnapshot};
@@ -160,12 +162,71 @@ fn render_left_pane(frame: &mut Frame<'_>, area: Rect, model: &TuiRenderModel<'_
 
 fn render_active_heat(frame: &mut Frame<'_>, area: Rect, snapshot: &SessionSnapshot) {
     let state = &snapshot.state;
+    if state.phase == EventPhase::FinalsRunning && state.all_finals_completed() {
+        render_finals_complete_standings(frame, area, state);
+        return;
+    }
     let border_color = active_heat_border_color(snapshot);
     if state.phase == EventPhase::FinalsRunning && state.heat_tracker.pilots.is_empty() {
         render_call_to_grid(frame, area, state, border_color);
         return;
     }
     render_live_heat_table(frame, area, state, border_color);
+}
+
+fn render_finals_complete_standings(frame: &mut Frame<'_>, area: Rect, state: &EventState) {
+    let standings = collect_overall_standings(&state.finals);
+    let fastest_lap_ms = standings.iter().filter_map(|s| s.best_race_lap_ms).min();
+    let rows = standings
+        .iter()
+        .map(|row| finals_complete_row(row, fastest_lap_ms));
+    let header = Row::new(["Rank", "Pilot", "Final", "Pts", "Best Lap"]).style(
+        Style::default()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD),
+    );
+    let widths = [
+        Constraint::Length(5),
+        Constraint::Min(14),
+        Constraint::Length(8),
+        Constraint::Length(5),
+        Constraint::Length(13),
+    ];
+    let title = " ALL FINALS COMPLETE - FINAL RACE STANDINGS (PRESS [P] TO FINALIZE) ";
+    let table = Table::new(rows, widths).header(header).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(Color::Green))
+            .title(title),
+    );
+    frame.render_widget(table, area);
+}
+
+fn finals_complete_row(row: &OverallStanding, fastest_lap_ms: Option<RaceTimeMs>) -> Row<'static> {
+    let style = podium_style(row.overall_rank);
+    let (lap_text, lap_style) = format_best_race_lap(row.best_race_lap_ms, fastest_lap_ms);
+    Row::new([
+        Cell::from(format!("#{}", row.overall_rank)).style(style),
+        Cell::from(row.pilot_name.clone()).style(style),
+        Cell::from(row.final_reached.display_name()),
+        Cell::from(row.final_points.to_string()),
+        Cell::from(lap_text).style(lap_style),
+    ])
+}
+
+fn format_best_race_lap(lap: Option<RaceTimeMs>, fastest: Option<RaceTimeMs>) -> (String, Style) {
+    let Some(ms) = lap else {
+        return ("-".to_owned(), Style::default().fg(Color::DarkGray));
+    };
+    if fastest == Some(ms) {
+        return (
+            format!("{} *FL", format_race_time(ms)),
+            Style::default()
+                .fg(Color::Magenta)
+                .add_modifier(Modifier::BOLD),
+        );
+    }
+    (format_race_time(ms), Style::default())
 }
 
 fn active_heat_border_color(snapshot: &SessionSnapshot) -> Color {
@@ -721,6 +782,8 @@ fn build_keycap_line(items: &[(&str, &str, bool)]) -> Line<'static> {
 
 fn footer_hotkey_line(state: &EventState) -> Line<'static> {
     let commit_ready = state.heat_tracker.lifecycle == HeatLifecycle::ReadyToCommit;
+    let ready_to_finalize =
+        state.phase == EventPhase::FinalsRunning && state.all_finals_completed();
     match state.phase {
         EventPhase::LobbySetup => {
             build_keycap_line(&[("P", "Start Time Trials", false), ("Q", "Quit", false)])
@@ -747,7 +810,7 @@ fn footer_hotkey_line(state: &EventState) -> Line<'static> {
             ("F", "Force", false),
             ("D", "Discard", false),
             ("C", "Cut", false),
-            ("P", "Finalize", false),
+            ("P", "Finalize", ready_to_finalize),
             ("Up/Dn", "Scroll", false),
             ("Q", "Quit", false),
         ]),

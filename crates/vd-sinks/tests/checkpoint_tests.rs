@@ -37,6 +37,7 @@ fn sample_final_node() -> FinalBracketNode {
                 gate_reached: 12,
                 finished: true,
                 dns: false,
+                best_lap_ms: Some(RaceTimeMs::from_millis(14_900)),
             }],
             total_points: 10,
             rank_in_final: 1,
@@ -75,6 +76,7 @@ fn sample_event_result() -> EventResult {
             time_trial_rank: 1,
             final_reached: FinalIndex::from_index(0),
             final_points: 10,
+            best_race_lap_ms: Some(RaceTimeMs::from_millis(14_900)),
         }],
     }
 }

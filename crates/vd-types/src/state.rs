@@ -121,6 +121,9 @@ pub struct PilotHeatResult {
     pub finished: bool,
     /// Whether the pilot did not start (`DNS`) in an accepted heat.
     pub dns: bool,
+    /// Fastest single completed lap recorded during this Finals heat, if any.
+    #[serde(default)]
+    pub best_lap_ms: Option<RaceTimeMs>,
 }
 
 /// How a pilot entered a given Final bracket node.
@@ -300,6 +303,9 @@ pub struct OverallStanding {
     pub final_reached: FinalIndex,
     /// Total points scored in `final_reached`.
     pub final_points: u32,
+    /// Fastest single lap achieved across all Finals race heats flown by this pilot, if any.
+    #[serde(default)]
+    pub best_race_lap_ms: Option<RaceTimeMs>,
 }
 
 /// Versioned immutable event result exported to `data/cups/<cup-id>/races/*.json`.

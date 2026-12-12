@@ -7,7 +7,10 @@ import type { EventPhase } from './generated/EventPhase';
 import type { FinalBracketNode } from './generated/FinalBracketNode';
 import type { FinalPilotStanding } from './generated/FinalPilotStanding';
 import type { LiveActiveHeat } from './generated/LiveActiveHeat';
+import type { LiveBracketState } from './generated/LiveBracketState';
+import type { OverallStanding } from './generated/OverallStanding';
 import type { PilotUid } from './generated/PilotUid';
+import type { RaceTimeMs } from './generated/RaceTimeMs';
 import type { TimeTrialEntry } from './generated/TimeTrialEntry';
 import type { TimeTrialMetric } from './generated/TimeTrialMetric';
 
@@ -110,6 +113,29 @@ export function formatFinalLabel(finalIndex: number | null): string {
   }
   const letter = String.fromCharCode(65 + Math.max(0, Math.min(25, finalIndex)));
   return `${letter}-Final`;
+}
+
+/**
+ * Formats the qualifying 3-consecutive-lap total, or a compact fallback for partial tiers.
+ */
+export function formatTimeTrialThreeLap(entry: TimeTrialEntry): string {
+  switch (entry.metric.kind) {
+    case 'threeConsecutive':
+      return formatRaceTimeMs(entry.metric.totalMs);
+    case 'twoConsecutive':
+      return `2L ${formatRaceTimeMs(entry.metric.totalMs)}`;
+    case 'singleLap':
+      return `1L ${formatRaceTimeMs(entry.metric.bestLapMs)}`;
+    case 'furthestGate':
+      return `L${entry.metric.lap} G${entry.metric.gate}`;
+  }
+}
+
+/**
+ * Formats a Time Trial pilot's single fastest lap, or `'--'` if none was completed.
+ */
+export function formatTimeTrialSingleLap(entry: TimeTrialEntry): string {
+  return entry.bestLapMs !== null ? formatRaceTimeMs(entry.bestLapMs) : '--';
 }
 
 /**
@@ -389,7 +415,138 @@ export function cupSourceBadge(status: CupDataSourceStatus): CupSourceBadge {
 }
 
 /**
- * Finds a {@link RaceArchiveEntry} by `raceSlug`, scoping to `cupId` when provided.
+ * Returns `true` when at least one Final exists and every Final node is completed.
+ */
+export function isAllFinalsCompleted(bracket: LiveBracketState | null): boolean {
+  return bracket !== null && bracket.finals.length > 0 && bracket.finals.every((node) => node.completed);
+}
+
+/**
+ * Overall classification row across all Finals with cross-Final fastest race lap metadata.
+ */
+export interface FinalRaceStandingRow {
+  readonly overallRank: number;
+  readonly pilotName: string;
+  readonly uid: PilotUid | null;
+  readonly timeTrialRank: number;
+  readonly finalLabel: string;
+  readonly finalIndex: number;
+  readonly finalPoints: number;
+  readonly bestRaceLapMs: RaceTimeMs | null;
+  readonly isFastestRaceLap: boolean;
+}
+
+/**
+ * Aggregated Final Race classification and overall fastest race lap holder summary.
+ */
+export interface FinalRaceStandingsSummary {
+  readonly rows: readonly FinalRaceStandingRow[];
+  readonly fastestRaceLapMs: RaceTimeMs | null;
+  readonly fastestLapHolder: string | null;
+}
+
+type BaseFinalRaceRow = Omit<FinalRaceStandingRow, 'isFastestRaceLap'>;
+
+function collectBestHeatLapMap(finals: readonly FinalBracketNode[]): ReadonlyMap<string, RaceTimeMs> {
+  const entries = finals.flatMap((node) =>
+    node.standings.map((standing) => {
+      const laps = standing.heatResults
+        .map((hr) => hr.bestLapMs)
+        .filter((ms): ms is RaceTimeMs => ms !== null);
+      return [
+        pilotRowKey(standing.pilotName, standing.uid),
+        laps.length > 0 ? Math.min(...laps) : null,
+      ] as const;
+    }),
+  );
+  return entries.reduce((acc, [key, lapMs]) => {
+    if (lapMs === null) {
+      return acc;
+    }
+    const prev = acc.get(key);
+    const next = new Map(acc);
+    next.set(key, prev === undefined ? lapMs : Math.min(prev, lapMs));
+    return next;
+  }, new Map<string, RaceTimeMs>());
+}
+
+function buildRowsFromOverall(
+  overallStandings: readonly OverallStanding[],
+  finals: readonly FinalBracketNode[],
+  bestLapByPilot: ReadonlyMap<string, RaceTimeMs>,
+): readonly BaseFinalRaceRow[] {
+  const labelByIndex = new Map(finals.map((node) => [node.finalIndex, node.label]));
+  return overallStandings
+    .toSorted((a, b) => a.overallRank - b.overallRank)
+    .map((standing) => {
+      const key = pilotRowKey(standing.pilotName, standing.uid);
+      return {
+        overallRank: standing.overallRank,
+        pilotName: standing.pilotName,
+        uid: standing.uid,
+        timeTrialRank: standing.timeTrialRank,
+        finalLabel: labelByIndex.get(standing.finalReached) ?? formatFinalLabel(standing.finalReached),
+        finalIndex: standing.finalReached,
+        finalPoints: standing.finalPoints,
+        bestRaceLapMs: bestLapByPilot.get(key) ?? standing.bestRaceLapMs,
+      };
+    });
+}
+
+function buildRowsFromFinals(
+  finals: readonly FinalBracketNode[],
+  bestLapByPilot: ReadonlyMap<string, RaceTimeMs>,
+): readonly BaseFinalRaceRow[] {
+  const entries = sortBracketNodes(finals).flatMap((node) =>
+    sortFinalStandings(node.standings)
+      .filter((standing) => node.finalIndex === 0 || !standing.advanced)
+      .map((standing) => ({ node, standing })),
+  );
+  return entries.map(({ node, standing }, idx) => {
+    const key = pilotRowKey(standing.pilotName, standing.uid);
+    return {
+      overallRank: idx + 1,
+      pilotName: standing.pilotName,
+      uid: standing.uid,
+      timeTrialRank: standing.timeTrialRank,
+      finalLabel: node.label,
+      finalIndex: node.finalIndex,
+      finalPoints: standing.totalPoints,
+      bestRaceLapMs: bestLapByPilot.get(key) ?? null,
+    };
+  });
+}
+
+/**
+ * Computes overall event classification and fastest race lap across all Finals heats (excluding Time Trials).
+ */
+export function computeFinalRaceStandings(
+  finals: readonly FinalBracketNode[],
+  overallStandings?: readonly OverallStanding[],
+): FinalRaceStandingsSummary {
+  const bestLapByPilot = collectBestHeatLapMap(finals);
+  const baseRows =
+    overallStandings !== undefined && overallStandings.length > 0
+      ? buildRowsFromOverall(overallStandings, finals, bestLapByPilot)
+      : buildRowsFromFinals(finals, bestLapByPilot);
+  const lapTimes = baseRows
+    .map((row) => row.bestRaceLapMs)
+    .filter((ms): ms is RaceTimeMs => ms !== null);
+  const fastestRaceLapMs = lapTimes.length > 0 ? Math.min(...lapTimes) : null;
+  const rows: readonly FinalRaceStandingRow[] = baseRows.map((row) => ({
+    ...row,
+    isFastestRaceLap: fastestRaceLapMs !== null && row.bestRaceLapMs === fastestRaceLapMs,
+  }));
+  const holders = rows.filter((row) => row.isFastestRaceLap).map((row) => row.pilotName);
+  return {
+    rows,
+    fastestRaceLapMs,
+    fastestLapHolder: holders.length > 0 ? holders.join(', ') : null,
+  };
+}
+
+/**
+ * Resolves a {@link RaceArchiveEntry} by `raceSlug`, scoping to `cupId` when provided.
  */
 export function resolveCupRaceEntry(
   datasets: readonly LoadedCupDataset[],

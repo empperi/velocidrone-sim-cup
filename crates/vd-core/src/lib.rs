@@ -14,7 +14,7 @@ pub use engine::{
 pub use error::CoreError;
 pub use finals::{
     RosterCheck, advance_bump_ups, apply_heat_results_to_final, build_event_result,
-    check_heat_roster, recompute_final_standings, score_heat_pilots,
+    check_heat_roster, collect_overall_standings, recompute_final_standings, score_heat_pilots,
 };
 pub use heat_tracker::{HeatLifecycle, HeatTracker, PilotHeatState};
 pub use time_trials::{

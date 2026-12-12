@@ -7,6 +7,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
+use ratatui::style::{Color, Modifier};
 use vd_cli::{
     ActiveModal, ConnectionStatus, PendingAction, SessionSnapshot, TuiAction, TuiRenderModel,
     TuiUiState, handle_key_event, hotkey_hints, render_tui,
@@ -1020,4 +1021,190 @@ fn render_tui_sanitizes_multiline_sink_errors_without_bleeding_across_panes() ->
     assert!(rendered.contains("SINK ERROR (firebase-cup)"));
     assert!(rendered.contains("Permission denied"));
     Ok(())
+}
+
+fn feed_multilap_heat_and_finish(
+    state: EventState,
+    t0: u64,
+    pilots: &[(&str, u64, u64, u64)],
+) -> EventState {
+    let (mut s, _) = apply_protocol_event(
+        state,
+        UnixMicros::from_micros(t0),
+        &VelocidroneEvent::RaceStatus(RaceAction::Start),
+    );
+    let build_frame = |lap: u32, factor: u64, finished: bool| {
+        let mut frame_pilots = BTreeMap::new();
+        for (idx, (name, uid, total_ms, fast_lap_ms)) in pilots.iter().enumerate() {
+            let time_ms = match lap {
+                1 => 0,
+                2 => *fast_lap_ms,
+                _ if finished => *total_ms,
+                _ => fast_lap_ms.saturating_mul(factor),
+            };
+            frame_pilots.insert(
+                (*name).to_owned(),
+                pilot(
+                    *uid,
+                    u32::try_from(idx + 1).unwrap_or(1),
+                    lap,
+                    1,
+                    time_ms,
+                    finished,
+                ),
+            );
+        }
+        VelocidroneEvent::RaceData {
+            pilots: frame_pilots,
+        }
+    };
+    for (step, (lap, factor, finished)) in
+        [(1, 0, false), (2, 1, false), (3, 2, false), (3, 3, true)]
+            .into_iter()
+            .enumerate()
+    {
+        let ts = t0 + u64::try_from(step + 1).unwrap_or(1) * 10_000;
+        let (next, _) = apply_protocol_event(
+            s,
+            UnixMicros::from_micros(ts),
+            &build_frame(lap, factor, finished),
+        );
+        s = next;
+    }
+    let (done, _) = apply_protocol_event(
+        s,
+        UnixMicros::from_micros(t0 + 60_000),
+        &VelocidroneEvent::RaceStatus(RaceAction::RaceFinished),
+    );
+    done
+}
+
+fn find_text_cells<'a>(buf: &'a Buffer, needle: &str) -> Vec<&'a ratatui::buffer::Cell> {
+    let chars: Vec<char> = needle.chars().collect();
+    for y in 0..buf.area.height {
+        let row_cells: Vec<&ratatui::buffer::Cell> =
+            (0..buf.area.width).map(|x| &buf[(x, y)]).collect();
+        let row_chars: Vec<char> = row_cells
+            .iter()
+            .filter_map(|cell| cell.symbol().chars().next())
+            .collect();
+        if let Some(pos) = row_chars.windows(chars.len()).position(|w| w == chars) {
+            return row_cells[pos..pos + chars.len()].to_vec();
+        }
+    }
+    Vec::new()
+}
+
+fn commit_at(state: EventState, ts_micros: u64) -> anyhow::Result<EventState> {
+    let (next, _) = apply_command(
+        state,
+        UnixMicros::from_micros(ts_micros),
+        DirectorCommand::CommitHeat,
+    )?;
+    Ok(next)
+}
+
+fn completed_finals_six_pilot_state() -> anyhow::Result<EventState> {
+    let state = state_in_time_trials_with_pilots(6)?;
+    let (state, _) = apply_command(
+        state,
+        UnixMicros::from_micros(4_000_000),
+        DirectorCommand::CloseTimeTrials,
+    )?;
+    let (state, _) = apply_command(
+        state,
+        UnixMicros::from_micros(4_500_000),
+        DirectorCommand::SetHeatsPerFinal { heats_per_final: 1 },
+    )?;
+    let (state, _) = apply_command(
+        state,
+        UnixMicros::from_micros(5_000_000),
+        DirectorCommand::ConfirmBracket,
+    )?;
+    // B-Final: Echo finishes 3rd (no bump-up) but sets fastest race lap (22.000s).
+    let state = feed_multilap_heat_and_finish(
+        state,
+        6_000_000,
+        &[
+            ("Charlie", 3, 80_000, 26_000),
+            ("Delta", 4, 82_000, 27_000),
+            ("Echo", 5, 84_000, 22_000),
+            ("Foxtrot", 6, 86_000, 28_000),
+        ],
+    );
+    let state = commit_at(state, 7_000_000)?;
+    // A-Final: Alpha wins overall with a 25.000s best lap.
+    let state = feed_multilap_heat_and_finish(
+        state,
+        8_000_000,
+        &[
+            ("Alpha", 1, 76_000, 25_000),
+            ("Bravo", 2, 78_000, 25_500),
+            ("Charlie", 3, 79_000, 26_500),
+            ("Delta", 4, 81_000, 27_500),
+        ],
+    );
+    commit_at(state, 9_000_000)
+}
+
+#[test]
+fn render_tui_all_finals_complete_shows_final_standings_fastest_lap_and_highlighted_finalize()
+-> anyhow::Result<()> {
+    let state = completed_finals_six_pilot_state()?;
+    assert_eq!(state.phase, EventPhase::FinalsRunning);
+    assert!(state.all_finals_completed());
+
+    let snapshot = SessionSnapshot {
+        state,
+        connection: ConnectionStatus::Connected("127.0.0.1:60003".to_owned()),
+        alerts: Vec::new(),
+        recent_logs: Vec::new(),
+        local_ws_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9000),
+        firebase_enabled: false,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(120, 40))?;
+    terminal.draw(|frame| {
+        render_tui(
+            frame,
+            &TuiRenderModel {
+                snapshot: &snapshot,
+                ui: &TuiUiState::default(),
+            },
+        );
+    })?;
+    let buffer = terminal.backend().buffer();
+    let rendered = assert_bounded_frame(buffer, 120, 40);
+
+    assert!(!rendered.contains("UP NEXT - CALL TO GRID"));
+    assert!(
+        rendered.contains("ALL FINALS COMPLETE - FINAL RACE STANDINGS (PRESS [P] TO FINALIZE)")
+    );
+    assert!(rendered.contains("A-Final"));
+    assert!(rendered.contains("B-Final"));
+    assert!(rendered.contains("25.000s"));
+    assert!(rendered.contains("22.000s *FL"));
+    assert!(
+        ["Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"]
+            .iter()
+            .all(|name| rendered.contains(name))
+    );
+
+    assert_all_finals_complete_styles(buffer);
+    Ok(())
+}
+
+fn assert_all_finals_complete_styles(buffer: &Buffer) {
+    let fl_cells = find_text_cells(buffer, "22.000s *FL");
+    assert!(!fl_cells.is_empty());
+    assert!(
+        fl_cells
+            .iter()
+            .all(|cell| cell.fg == Color::Magenta && cell.modifier.contains(Modifier::BOLD))
+    );
+
+    let p_cells = find_text_cells(buffer, " [P]  Finalize");
+    assert!(!p_cells.is_empty());
+    assert!(p_cells[..5].iter().all(|cell| cell.bg == Color::Green
+        && cell.fg == Color::Black
+        && cell.modifier.contains(Modifier::BOLD)));
 }

@@ -90,12 +90,15 @@ impl EventState {
         }
     }
 
-    /// Projects `/live/active_heat` snapshot (`None` outside active heat phases).
+    /// Projects `/live/active_heat` snapshot (`None` outside active heat phases or once all Finals complete).
     pub fn to_live_active_heat(&self) -> Option<LiveActiveHeat> {
         if !matches!(
             self.phase,
             EventPhase::TimeTrials | EventPhase::FinalsRunning
         ) {
+            return None;
+        }
+        if self.phase == EventPhase::FinalsRunning && self.all_finals_completed() {
             return None;
         }
         Some(self.heat_tracker.to_live_active_heat(
@@ -104,6 +107,11 @@ impl EventState {
             self.phase,
             self.updated_at,
         ))
+    }
+
+    /// Returns `true` when Finals exist and every Final bracket node has completed its heats.
+    pub fn all_finals_completed(&self) -> bool {
+        !self.finals.is_empty() && self.finals.iter().all(|node| node.completed)
     }
 
     /// Returns the `1`-based heat number for the active phase or Final.
@@ -653,10 +661,19 @@ fn advance_completed_final(state: &mut EventState, idx: usize) {
         return;
     }
     advance_bump_ups(&mut state.finals, idx, &state.config.finals);
-    if idx > 0 {
-        let next_idx = u8::try_from(idx - 1).unwrap_or(0);
-        state.active_final_index = Some(FinalIndex::from_index(next_idx));
+    state.active_final_index = next_incomplete_final_index(&state.finals, idx);
+}
+
+fn next_incomplete_final_index(
+    finals: &[FinalBracketNode],
+    completed_idx: usize,
+) -> Option<FinalIndex> {
+    if completed_idx == 0 {
+        return None;
     }
+    let next_idx = u8::try_from(completed_idx - 1).ok()?;
+    let node = finals.get(usize::from(next_idx))?;
+    (!node.completed).then_some(FinalIndex::from_index(next_idx))
 }
 
 fn cmd_discard_heat(state: &mut EventState, output: &mut EngineOutput) -> Result<(), CoreError> {

@@ -126,6 +126,7 @@ fn build_active_heat_result(
         gate_reached: pilot.last_gate,
         finished: pilot.finished,
         dns: false,
+        best_lap_ms: pilot.completed_laps.iter().copied().min(),
     }
 }
 
@@ -139,6 +140,7 @@ const fn build_dns_heat_result(heat_number: u8) -> PilotHeatResult {
         gate_reached: 0,
         finished: false,
         dns: true,
+        best_lap_ms: None,
     }
 }
 
@@ -252,7 +254,10 @@ pub fn build_event_result(
     })
 }
 
-fn collect_overall_standings(finals: &[FinalBracketNode]) -> Vec<OverallStanding> {
+/// Builds the flat overall classification (`1..=P`) ordered from `A-Final` down to lowest Final,
+/// aggregating each pilot's fastest single lap strictly from Finals race heats.
+pub fn collect_overall_standings(finals: &[FinalBracketNode]) -> Vec<OverallStanding> {
+    let best_laps = collect_best_race_laps(finals);
     finals
         .iter()
         .flat_map(|node| {
@@ -260,13 +265,14 @@ fn collect_overall_standings(finals: &[FinalBracketNode]) -> Vec<OverallStanding
             node.standings
                 .iter()
                 .filter(move |s| is_a_final || !s.advanced)
-                .map(move |s| OverallStanding {
+                .map(|s| OverallStanding {
                     overall_rank: 0,
                     pilot_name: s.pilot_name.clone(),
                     uid: s.uid,
                     time_trial_rank: s.time_trial_rank,
                     final_reached: node.final_index,
                     final_points: s.total_points,
+                    best_race_lap_ms: best_laps.get(&s.pilot_name).copied(),
                 })
         })
         .enumerate()
@@ -275,4 +281,31 @@ fn collect_overall_standings(finals: &[FinalBracketNode]) -> Vec<OverallStanding
             row
         })
         .collect()
+}
+
+fn collect_best_race_laps(finals: &[FinalBracketNode]) -> BTreeMap<String, vd_types::RaceTimeMs> {
+    let mut best_laps = BTreeMap::new();
+    for standing in finals.iter().flat_map(|node| node.standings.iter()) {
+        let best_in_node = standing
+            .heat_results
+            .iter()
+            .filter_map(|heat| heat.best_lap_ms)
+            .min();
+        update_best_lap(&mut best_laps, &standing.pilot_name, best_in_node);
+    }
+    best_laps
+}
+
+fn update_best_lap(
+    best_laps: &mut BTreeMap<String, vd_types::RaceTimeMs>,
+    pilot_name: &str,
+    candidate: Option<vd_types::RaceTimeMs>,
+) {
+    let Some(lap_ms) = candidate else {
+        return;
+    };
+    best_laps
+        .entry(pilot_name.to_owned())
+        .and_modify(|existing| *existing = (*existing).min(lap_ms))
+        .or_insert(lap_ms);
 }

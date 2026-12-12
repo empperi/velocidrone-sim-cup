@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import { formatRaceTimeMs } from '../clock';
 import FinalsBracketGrid from '../components/FinalsBracketGrid.vue';
 import TimeTrialTable from '../components/TimeTrialTable.vue';
 import { useCupData } from '../composables/useCupData';
 import type { RaceArchiveEntry } from '../cup-aggregator/aggregate';
 import {
-  formatFinalLabel,
+  computeFinalRaceStandings,
   pilotRowKey,
   podiumRankClass,
   resolveCupRaceEntry,
@@ -24,6 +25,20 @@ const raceEntry = computed<RaceArchiveEntry | null>(() => {
     return props.races.find((entry) => entry.raceSlug === props.raceSlug) ?? null;
   }
   return resolveCupRaceEntry(cupData.datasets.value, props.raceSlug, props.cupId);
+});
+
+const standingsSummary = computed(() =>
+  raceEntry.value !== null
+    ? computeFinalRaceStandings(raceEntry.value.result.finals, raceEntry.value.result.overallStandings)
+    : null,
+);
+
+const fastestLapCallout = computed<string | null>(() => {
+  const summary = standingsSummary.value;
+  if (summary === null || summary.fastestRaceLapMs === null || summary.fastestLapHolder === null) {
+    return null;
+  }
+  return `${summary.fastestLapHolder} · ${formatRaceTimeMs(summary.fastestRaceLapMs)}`;
 });
 </script>
 
@@ -46,7 +61,17 @@ const raceEntry = computed<RaceArchiveEntry | null>(() => {
     <div class="race-detail-split">
       <section class="panel">
         <div class="panel-header">
-          <h2 class="panel-title">Overall Event Classification</h2>
+          <div class="panel-title-group">
+            <h2 class="panel-title">Overall Event Classification</h2>
+            <span
+              v-if="fastestLapCallout !== null"
+              class="badge badge-fastest-lap"
+              data-testid="race-detail-fastest-lap"
+            >
+              <span class="fastest-lap-badge">FL</span>
+              {{ fastestLapCallout }}
+            </span>
+          </div>
           <span class="badge badge-live">Final Result</span>
         </div>
 
@@ -59,12 +84,15 @@ const raceEntry = computed<RaceArchiveEntry | null>(() => {
                 <th class="num">TT Rank</th>
                 <th>Highest Final</th>
                 <th class="num">Final Pts</th>
+                <th class="num">Best Race Lap</th>
               </tr>
             </thead>
             <tbody>
               <tr
-                v-for="row in raceEntry.result.overallStandings"
+                v-for="row in standingsSummary?.rows ?? []"
                 :key="pilotRowKey(row.pilotName, row.uid)"
+                :class="{ 'is-fastest-lap': row.isFastestRaceLap }"
+                :data-fastest-lap="row.isFastestRaceLap ? 'true' : undefined"
               >
                 <td>
                   <span class="rank-pill" :class="podiumRankClass(row.overallRank)">
@@ -73,8 +101,16 @@ const raceEntry = computed<RaceArchiveEntry | null>(() => {
                 </td>
                 <td><strong>{{ row.pilotName }}</strong></td>
                 <td class="num">#{{ row.timeTrialRank }}</td>
-                <td>{{ formatFinalLabel(row.finalReached) }}</td>
+                <td>{{ row.finalLabel }}</td>
                 <td class="num"><strong>{{ row.finalPoints }}</strong></td>
+                <td class="num">
+                  <span class="fastest-lap-cell">
+                    <span v-if="row.isFastestRaceLap" class="fastest-lap-badge">FL</span>
+                    <span>
+                      {{ row.bestRaceLapMs !== null ? formatRaceTimeMs(row.bestRaceLapMs) : '--' }}
+                    </span>
+                  </span>
+                </td>
               </tr>
             </tbody>
           </table>

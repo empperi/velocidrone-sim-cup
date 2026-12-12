@@ -2,13 +2,20 @@ import { describe, expect, it } from 'vitest';
 import type { ActivePilotProgress } from '../src/generated/ActivePilotProgress';
 import type { FinalBracketNode } from '../src/generated/FinalBracketNode';
 import type { LiveActiveHeat } from '../src/generated/LiveActiveHeat';
+import type { LiveBracketState } from '../src/generated/LiveBracketState';
+import type { OverallStanding } from '../src/generated/OverallStanding';
+import type { PilotHeatResult } from '../src/generated/PilotHeatResult';
 import type { TimeTrialEntry } from '../src/generated/TimeTrialEntry';
 import {
+  computeFinalRaceStandings,
   computeLapsBehind,
   detectLapCompletions,
   eventPhaseStepIndex,
   formatHeatGap,
   formatTimeTrialGap,
+  formatTimeTrialSingleLap,
+  formatTimeTrialThreeLap,
+  isAllFinalsCompleted,
   normalizePilotColor,
   recordGateSplits,
   resolveActiveFinalIndex,
@@ -39,6 +46,24 @@ function makeFinal(overrides: Partial<FinalBracketNode> = {}): FinalBracketNode 
     standings: [],
     completed: false,
     ...overrides,
+  };
+}
+
+function makeHeatResult(
+  heatNumber: number,
+  points: number,
+  bestLapMs: number | null,
+): PilotHeatResult {
+  return {
+    heatNumber,
+    position: points > 0 ? 1 : null,
+    points,
+    totalTimeMs: bestLapMs !== null ? bestLapMs * 3 : null,
+    lapsCompleted: bestLapMs !== null ? 3 : 0,
+    gateReached: bestLapMs !== null ? 18 : 0,
+    finished: bestLapMs !== null,
+    dns: bestLapMs === null,
+    bestLapMs,
   };
 }
 
@@ -160,5 +185,207 @@ describe('viewHelpers UX helpers', () => {
     expect(resolveActiveFinalIndex(heat, finals, 'bracketPreview')).toBeNull();
     expect(eventPhaseStepIndex('timeTrials')).toBe(1);
     expect(eventPhaseStepIndex('finalsRunning')).toBe(3);
+  });
+
+  it('detects all-finals completion cleanly', () => {
+    expect(isAllFinalsCompleted(null)).toBe(false);
+    const emptyBracket: LiveBracketState = { timeTrials: [], finals: [], updatedAt: 100 };
+    expect(isAllFinalsCompleted(emptyBracket)).toBe(false);
+
+    const partialBracket: LiveBracketState = {
+      timeTrials: [],
+      finals: [
+        makeFinal({ finalIndex: 0, label: 'A-Final', completed: false }),
+        makeFinal({ finalIndex: 1, label: 'B-Final', completed: true }),
+      ],
+      updatedAt: 100,
+    };
+    expect(isAllFinalsCompleted(partialBracket)).toBe(false);
+
+    const completeBracket: LiveBracketState = {
+      timeTrials: [],
+      finals: [
+        makeFinal({ finalIndex: 0, label: 'A-Final', completed: true }),
+        makeFinal({ finalIndex: 1, label: 'B-Final', completed: true }),
+      ],
+      updatedAt: 100,
+    };
+    expect(isAllFinalsCompleted(completeBracket)).toBe(true);
+  });
+
+  it('computes final race standings across Finals heats, excludes Time Trials, and highlights non-winner fastest lap', () => {
+    const finals: FinalBracketNode[] = [
+      makeFinal({
+        finalIndex: 1,
+        label: 'B-Final',
+        heatsTotal: 2,
+        heatsCompleted: 2,
+        advanceCount: 1,
+        completed: true,
+        standings: [
+          {
+            pilotName: 'Zephyr',
+            uid: 1003,
+            timeTrialRank: 3,
+            origin: 'directSeed',
+            heatResults: [
+              makeHeatResult(1, 10, 17_100),
+              makeHeatResult(2, 10, 16_950),
+            ],
+            totalPoints: 20,
+            rankInFinal: 1,
+            advanced: true,
+          },
+          {
+            pilotName: 'Kestrel',
+            uid: 1004,
+            timeTrialRank: 4,
+            origin: 'directSeed',
+            heatResults: [
+              makeHeatResult(1, 8, 16_420),
+              makeHeatResult(2, 8, 17_300),
+            ],
+            totalPoints: 16,
+            rankInFinal: 2,
+            advanced: false,
+          },
+        ],
+      }),
+      makeFinal({
+        finalIndex: 0,
+        label: 'A-Final',
+        heatsTotal: 2,
+        heatsCompleted: 2,
+        advanceCount: 0,
+        completed: true,
+        standings: [
+          {
+            pilotName: 'Vortex',
+            uid: 1001,
+            timeTrialRank: 1,
+            origin: 'directSeed',
+            heatResults: [
+              makeHeatResult(1, 10, 16_800),
+              makeHeatResult(2, 10, 16_750),
+            ],
+            totalPoints: 20,
+            rankInFinal: 1,
+            advanced: false,
+          },
+          {
+            pilotName: 'Apex',
+            uid: 1002,
+            timeTrialRank: 2,
+            origin: 'directSeed',
+            heatResults: [
+              makeHeatResult(1, 8, 17_050),
+              makeHeatResult(2, 8, null),
+            ],
+            totalPoints: 16,
+            rankInFinal: 2,
+            advanced: false,
+          },
+          {
+            pilotName: 'Zephyr',
+            uid: 1003,
+            timeTrialRank: 3,
+            origin: 'bumpUp',
+            heatResults: [
+              makeHeatResult(1, 6, 17_400),
+              makeHeatResult(2, 6, 17_320),
+            ],
+            totalPoints: 12,
+            rankInFinal: 3,
+            advanced: false,
+          },
+        ],
+      }),
+    ];
+
+    const summary = computeFinalRaceStandings(finals);
+    expect(summary.rows.map((r) => `${r.overallRank}:${r.pilotName}:${r.finalLabel}:${r.finalPoints}`)).toEqual([
+      '1:Vortex:A-Final:20',
+      '2:Apex:A-Final:16',
+      '3:Zephyr:A-Final:12',
+      '4:Kestrel:B-Final:16',
+    ]);
+    // Zephyr's best race lap comes from B-Final (16.950s < 17.320s in A-Final).
+    expect(summary.rows[2]?.bestRaceLapMs).toBe(16_950);
+    // B-Final runner-up Kestrel holds overall fastest race lap (16.420s).
+    expect(summary.fastestRaceLapMs).toBe(16_420);
+    expect(summary.fastestLapHolder).toBe('Kestrel');
+    expect(summary.rows.map((r) => r.isFastestRaceLap)).toEqual([false, false, false, true]);
+
+    // Legacy archived overallStandings fallback when per-heat bestLapMs are all null.
+    const legacyFinals: FinalBracketNode[] = [
+      makeFinal({
+        finalIndex: 0,
+        label: 'A-Final',
+        completed: true,
+        standings: [
+          {
+            pilotName: 'Vortex',
+            uid: 1001,
+            timeTrialRank: 1,
+            origin: 'directSeed',
+            heatResults: [makeHeatResult(1, 10, null)],
+            totalPoints: 10,
+            rankInFinal: 1,
+            advanced: false,
+          },
+        ],
+      }),
+    ];
+    const legacyOverall: OverallStanding[] = [
+      {
+        overallRank: 1,
+        pilotName: 'Vortex',
+        uid: 1001,
+        timeTrialRank: 1,
+        finalReached: 0,
+        finalPoints: 10,
+        bestRaceLapMs: 17_200,
+      },
+    ];
+    const legacySummary = computeFinalRaceStandings(legacyFinals, legacyOverall);
+    expect(legacySummary.fastestRaceLapMs).toBe(17_200);
+    expect(legacySummary.rows[0]?.isFastestRaceLap).toBe(true);
+  });
+
+  it('formats Time Trial 3-lap and single-lap values across all metric tiers', () => {
+    const base: Omit<TimeTrialEntry, 'metric' | 'bestLapMs'> = {
+      rank: 1,
+      pilotName: 'Vortex',
+      uid: 1001,
+      runsCount: 2,
+      achievedAt: 100,
+    };
+    const threeLap: TimeTrialEntry = {
+      ...base,
+      metric: { kind: 'threeConsecutive', totalMs: 51_420 },
+      bestLapMs: 16_890,
+    };
+    const twoLap: TimeTrialEntry = {
+      ...base,
+      metric: { kind: 'twoConsecutive', totalMs: 35_110 },
+      bestLapMs: 17_200,
+    };
+    const oneLap: TimeTrialEntry = {
+      ...base,
+      metric: { kind: 'singleLap', bestLapMs: 18_450 },
+      bestLapMs: 18_450,
+    };
+    const gateOnly: TimeTrialEntry = {
+      ...base,
+      metric: { kind: 'furthestGate', lap: 1, gate: 9, timeMs: 12_300 },
+      bestLapMs: null,
+    };
+
+    expect(formatTimeTrialThreeLap(threeLap)).toBe('51.420s');
+    expect(formatTimeTrialSingleLap(threeLap)).toBe('16.890s');
+    expect(formatTimeTrialThreeLap(twoLap)).toBe('2L 35.110s');
+    expect(formatTimeTrialThreeLap(oneLap)).toBe('1L 18.450s');
+    expect(formatTimeTrialThreeLap(gateOnly)).toBe('L1 G9');
+    expect(formatTimeTrialSingleLap(gateOnly)).toBe('--');
   });
 });

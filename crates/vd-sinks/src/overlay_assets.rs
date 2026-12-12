@@ -30,7 +30,7 @@ pub fn cache_control_for_path(path: &str) -> &'static str {
     if path.starts_with("assets/") {
         return "public, max-age=31536000, immutable";
     }
-    "no-cache"
+    "no-store, no-cache, must-revalidate"
 }
 
 /// Resolves an HTTP request path to an embedded web bundle path or SPA `index.html`.

@@ -342,6 +342,67 @@ a:hover {
   align-items: start;
 }
 
+.final-summary-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr);
+  gap: 1.25rem;
+  align-items: start;
+  margin-bottom: 1.25rem;
+}
+
+.final-summary-primary,
+.final-summary-secondary {
+  margin-bottom: 0;
+}
+
+.final-tt-table th,
+.final-tt-table td {
+  padding: 0.52rem 0.55rem;
+  font-size: 0.86rem;
+}
+
+.badge-fastest-lap {
+  border-color: rgba(168, 85, 247, 0.55);
+  background: rgba(168, 85, 247, 0.14);
+  color: #c084fc;
+}
+
+.fastest-lap-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.12rem 0.42rem;
+  border-radius: 5px;
+  font-size: 0.68rem;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  line-height: 1.1;
+  background: rgba(168, 85, 247, 0.25);
+  border: 1px solid rgba(192, 132, 252, 0.6);
+  color: #e9d5ff;
+}
+
+.fastest-lap-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.45rem;
+}
+
+tr.is-fastest-lap td {
+  background: rgba(168, 85, 247, 0.09);
+  border-bottom-color: rgba(168, 85, 247, 0.28);
+}
+
+tr.is-fastest-lap td:first-child {
+  box-shadow: inset 3px 0 0 #c084fc;
+}
+
+tr.is-fastest-lap .fastest-lap-cell {
+  color: #c084fc;
+  font-weight: 700;
+}
+
 .staging-lineup-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
@@ -866,7 +927,8 @@ th {
 @media (max-width: 1080px) {
   .live-split-deck,
   .live-staging-deck,
-  .race-detail-split {
+  .race-detail-split,
+  .final-summary-grid {
     grid-template-columns: 1fr;
   }
 }
@@ -1065,8 +1127,82 @@ body.overlay-mode {
 }
 
 .overlay-bracket-card {
-  width: min(1160px, calc(100vw - 96px));
+  width: min(1240px, calc(100vw - 96px));
+  max-height: calc(100vh - 80px);
   overflow: hidden;
+}
+
+.overlay-results-card {
+  width: min(1240px, calc(100vw - 96px));
+  max-height: calc(100vh - 80px);
+  overflow: hidden;
+}
+
+.overlay-results-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr);
+  gap: 1rem;
+  padding: 0.9rem 1rem 1rem;
+  align-items: start;
+}
+
+.overlay-results-primary,
+.overlay-results-secondary {
+  min-width: 0;
+  border-radius: 12px;
+  background: rgba(13, 19, 32, 0.78);
+  border: 1px solid var(--border);
+  padding: 0.75rem 0.9rem;
+}
+
+.overlay-results-secondary {
+  background: rgba(13, 19, 32, 0.58);
+}
+
+.overlay-results-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.55rem;
+}
+
+.overlay-results-table th,
+.overlay-results-table td {
+  padding: 0.48rem 0.55rem;
+  font-size: 0.86rem;
+  border-bottom-color: rgba(37, 52, 79, 0.65);
+}
+
+.overlay-results-tt-table th,
+.overlay-results-tt-table td {
+  padding: 0.42rem 0.45rem;
+  font-size: 0.82rem;
+}
+
+.overlay-results-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.overlay-results-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  padding: 0 1rem 0.85rem;
+}
+
+.overlay-results-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.35);
+  transition: width 0.2s ease, background-color 0.2s ease;
+}
+
+.overlay-results-dot.is-active {
+  width: 20px;
+  background: var(--accent);
 }
 
 .overlay-countdown-pill {
@@ -1330,9 +1466,22 @@ body.overlay-mode {
 
 .overlay-bracket-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-  gap: 0.9rem;
-  padding: 0.95rem 1rem 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 0.75rem;
+  padding: 0.8rem 0.95rem 0.9rem;
+}
+
+.overlay-bracket-card .overlay-bracket-node-header {
+  padding: 0.58rem 0.85rem 0.2rem;
+}
+
+.overlay-bracket-card .overlay-staging-list {
+  gap: 0.3rem;
+  padding: 0.48rem 0.8rem 0.68rem;
+}
+
+.overlay-bracket-card .overlay-staging-row {
+  padding: 0.35rem 0.6rem;
 }
 
 .overlay-bracket-node {

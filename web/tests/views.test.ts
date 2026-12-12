@@ -71,6 +71,7 @@ const RACE_ONE: RaceArchiveEntry = {
                 gateReached: 18,
                 finished: true,
                 dns: false,
+                bestLapMs: 17_620,
               },
             ],
             totalPoints: 10,
@@ -88,6 +89,7 @@ const RACE_ONE: RaceArchiveEntry = {
         timeTrialRank: 1,
         finalReached: 0,
         finalPoints: 10,
+        bestRaceLapMs: 17_620,
       },
       {
         overallRank: 2,
@@ -96,6 +98,7 @@ const RACE_ONE: RaceArchiveEntry = {
         timeTrialRank: 2,
         finalReached: 0,
         finalPoints: 8,
+        bestRaceLapMs: 17_410,
       },
     ],
   } satisfies EventResult,
@@ -119,6 +122,7 @@ const RACE_TWO: RaceArchiveEntry = {
         timeTrialRank: 1,
         finalReached: 0,
         finalPoints: 10,
+        bestRaceLapMs: 17_100,
       },
       {
         overallRank: 2,
@@ -127,6 +131,7 @@ const RACE_TWO: RaceArchiveEntry = {
         timeTrialRank: 2,
         finalReached: 0,
         finalPoints: 8,
+        bestRaceLapMs: 17_350,
       },
     ],
   },
@@ -307,6 +312,12 @@ describe('CupStandingsView & RaceDetailView', () => {
 
     expect(wrapper.text()).toContain('Round 1 — Arena Opener');
     expect(wrapper.text()).toContain('Arena Night');
+    expect(wrapper.text()).toContain('Best Race Lap');
+    expect(wrapper.text()).toContain('17.410s');
+    expect(wrapper.find('[data-testid="race-detail-fastest-lap"]').text()).toContain('ApexDrone');
+    const fastestRows = wrapper.findAll('[data-fastest-lap="true"]');
+    expect(fastestRows).toHaveLength(1);
+    expect(fastestRows[0]?.text()).toContain('ApexDrone');
     expect(wrapper.text()).toContain('Time Trials Qualifying');
     expect(wrapper.text()).toContain('A-Final');
 
@@ -713,5 +724,113 @@ describe('LiveRaceView', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('switches to FinalRaceSummary with pending-commit badge once all Finals complete', async () => {
+    const adapter = new FakeRaceFeedAdapter();
+    const wrapper = mount(LiveRaceView, {
+      ...ROUTER_STUB,
+      props: { adapter },
+    });
+
+    adapter.emitConnectionChange(true);
+    adapter.emitMeta({
+      eventId: '07-post-finals',
+      title: 'Post-Finals Summary Cup',
+      trackName: 'Night Stadium',
+      phase: 'finalsRunning',
+      active: true,
+      updatedAt: 10_000,
+    });
+    adapter.emitBracket({
+      timeTrials: RACE_ONE.result.timeTrials,
+      finals: [
+        {
+          finalIndex: 0,
+          label: 'A-Final',
+          heatsTotal: 1,
+          heatsCompleted: 1,
+          advanceCount: 0,
+          completed: true,
+          standings: [
+            {
+              pilotName: 'VortexFPV',
+              uid: 1001,
+              timeTrialRank: 1,
+              origin: 'directSeed',
+              heatResults: [
+                {
+                  heatNumber: 1,
+                  position: 1,
+                  points: 10,
+                  totalTimeMs: 52_100,
+                  lapsCompleted: 3,
+                  gateReached: 18,
+                  finished: true,
+                  dns: false,
+                  bestLapMs: 17_220,
+                },
+              ],
+              totalPoints: 10,
+              rankInFinal: 1,
+              advanced: false,
+            },
+          ],
+        },
+        {
+          finalIndex: 1,
+          label: 'B-Final',
+          heatsTotal: 1,
+          heatsCompleted: 1,
+          advanceCount: 1,
+          completed: true,
+          standings: [
+            {
+              pilotName: 'KestrelRacer',
+              uid: 1005,
+              timeTrialRank: 2,
+              origin: 'directSeed',
+              heatResults: [
+                {
+                  heatNumber: 1,
+                  position: 1,
+                  points: 10,
+                  totalTimeMs: 52_500,
+                  lapsCompleted: 3,
+                  gateReached: 18,
+                  finished: true,
+                  dns: false,
+                  bestLapMs: 16_880,
+                },
+              ],
+              totalPoints: 10,
+              rankInFinal: 1,
+              advanced: false,
+            },
+          ],
+        },
+      ],
+      updatedAt: 10_000,
+    });
+    adapter.emitActiveHeat(null);
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.find('[data-testid="pending-commit-badge"]').text()).toContain(
+      'All Finals Complete · Pending Commit',
+    );
+    expect(wrapper.find('[data-testid="staging-lineup-panel"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="event-status-panel"]').exists()).toBe(false);
+
+    const summary = wrapper.find('[data-testid="final-race-summary"]');
+    expect(summary.exists()).toBe(true);
+    expect(summary.find('[data-testid="champion-pill"]').text()).toContain('VortexFPV');
+    expect(summary.find('[data-testid="fastest-race-lap-callout"]').text()).toContain('KestrelRacer');
+    expect(summary.find('[data-testid="fastest-race-lap-callout"]').text()).toContain('16.880s');
+    expect(summary.find('[data-fastest-lap="true"]').text()).toContain('KestrelRacer');
+    expect(summary.find('[data-testid="final-summary-tt"]').text()).toContain('54.120s');
+    expect(summary.find('[data-testid="final-summary-tt"]').text()).toContain('17.840s');
+
+    expect(wrapper.find('[data-testid="finals-bracket-panel"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="time-trial-panel"]').exists()).toBe(false);
   });
 });

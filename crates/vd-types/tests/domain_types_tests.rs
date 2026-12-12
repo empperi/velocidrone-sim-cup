@@ -49,6 +49,7 @@ fn sample_final_node() -> FinalBracketNode {
                 gate_reached: 57,
                 finished: true,
                 dns: false,
+                best_lap_ms: Some(RaceTimeMs::from_millis(41_500)),
             }],
             total_points: 50,
             rank_in_final: 1,
@@ -208,6 +209,7 @@ fn event_result_json_roundtrip() {
             time_trial_rank: 1,
             final_reached: FinalIndex::from_index(0),
             final_points: 50,
+            best_race_lap_ms: Some(RaceTimeMs::from_millis(41_500)),
         }],
     };
 
@@ -315,4 +317,31 @@ fn uncommitted_heat_and_sink_error_alerts_roundtrip() {
         serde_json::from_str::<DirectorAlert>(&sink_json).unwrap(),
         sink_err
     );
+}
+
+#[test]
+fn legacy_heat_result_and_overall_standing_default_best_lap_to_none() {
+    let legacy_heat = r#"{
+        "heatNumber": 1,
+        "position": 1,
+        "points": 10,
+        "totalTimeMs": 55000,
+        "lapsCompleted": 3,
+        "gateReached": 18,
+        "finished": true,
+        "dns": false
+    }"#;
+    let decoded_heat: PilotHeatResult = serde_json::from_str(legacy_heat).unwrap();
+    assert_eq!(decoded_heat.best_lap_ms, None);
+
+    let legacy_overall = r#"{
+        "overallRank": 1,
+        "pilotName": "Empperi",
+        "uid": 232247,
+        "timeTrialRank": 1,
+        "finalReached": 0,
+        "finalPoints": 20
+    }"#;
+    let decoded_overall: OverallStanding = serde_json::from_str(legacy_overall).unwrap();
+    assert_eq!(decoded_overall.best_race_lap_ms, None);
 }

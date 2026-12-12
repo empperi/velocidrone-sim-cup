@@ -86,6 +86,7 @@ describe('computeCupStandings', () => {
       timeTrialRank: 2,
       finalReached: 0,
       finalPoints: 28,
+      bestRaceLapMs: null,
     });
     const fourthWithTt = pointsForRaceStanding(config, {
       overallRank: 4,
@@ -94,6 +95,7 @@ describe('computeCupStandings', () => {
       timeTrialRank: 1,
       finalReached: 0,
       finalPoints: 12,
+      bestRaceLapMs: null,
     });
 
     expect(first).toEqual({ rankPoints: 25, ttBonusPoints: 0, totalRacePoints: 25 });
@@ -107,12 +109,12 @@ describe('computeCupStandings', () => {
 
     const config = makeCupConfig({ dropWorstNRaces: 1, timeTrialFirstBonus: 0 });
     const r1 = makeRace('01-r1', [
-      { overallRank: 1, pilotName: 'Alpha', uid: 1, timeTrialRank: 1, finalReached: 0, finalPoints: 30 },
-      { overallRank: 2, pilotName: 'Beta', uid: 2, timeTrialRank: 2, finalReached: 0, finalPoints: 20 },
+      { overallRank: 1, pilotName: 'Alpha', uid: 1, timeTrialRank: 1, finalReached: 0, finalPoints: 30, bestRaceLapMs: null },
+      { overallRank: 2, pilotName: 'Beta', uid: 2, timeTrialRank: 2, finalReached: 0, finalPoints: 20, bestRaceLapMs: null },
     ]);
     const r2 = makeRace('02-r2', [
-      { overallRank: 4, pilotName: 'Alpha', uid: 1, timeTrialRank: 4, finalReached: 0, finalPoints: 10 },
-      { overallRank: 1, pilotName: 'Beta', uid: 2, timeTrialRank: 1, finalReached: 0, finalPoints: 30 },
+      { overallRank: 4, pilotName: 'Alpha', uid: 1, timeTrialRank: 4, finalReached: 0, finalPoints: 10, bestRaceLapMs: null },
+      { overallRank: 1, pilotName: 'Beta', uid: 2, timeTrialRank: 1, finalReached: 0, finalPoints: 30, bestRaceLapMs: null },
     ]);
     const summary = computeCupStandings(config, [r1, r2]);
     const beta = summary.standings.find((p) => p.pilotName === 'Beta');
@@ -133,15 +135,15 @@ describe('computeCupStandings', () => {
       timeTrialFirstBonus: 0,
     });
     const r1 = makeRace('01-r1', [
-      { overallRank: 1, pilotName: 'WinsMore', uid: 1, timeTrialRank: 1, finalReached: 0, finalPoints: 28 },
-      { overallRank: 2, pilotName: 'ConsistentA', uid: 2, timeTrialRank: 2, finalReached: 0, finalPoints: 24 },
-      { overallRank: 3, pilotName: 'ConsistentB', uid: 3, timeTrialRank: 3, finalReached: 0, finalPoints: 20 },
-      { overallRank: 4, pilotName: 'FourthInR1', uid: 4, timeTrialRank: 4, finalReached: 0, finalPoints: 12 },
+      { overallRank: 1, pilotName: 'WinsMore', uid: 1, timeTrialRank: 1, finalReached: 0, finalPoints: 28, bestRaceLapMs: null },
+      { overallRank: 2, pilotName: 'ConsistentA', uid: 2, timeTrialRank: 2, finalReached: 0, finalPoints: 24, bestRaceLapMs: null },
+      { overallRank: 3, pilotName: 'ConsistentB', uid: 3, timeTrialRank: 3, finalReached: 0, finalPoints: 20, bestRaceLapMs: null },
+      { overallRank: 4, pilotName: 'FourthInR1', uid: 4, timeTrialRank: 4, finalReached: 0, finalPoints: 12, bestRaceLapMs: null },
     ]);
     const r2 = makeRace('02-r2', [
-      { overallRank: 2, pilotName: 'ConsistentB', uid: 3, timeTrialRank: 2, finalReached: 0, finalPoints: 24 },
-      { overallRank: 3, pilotName: 'ConsistentA', uid: 2, timeTrialRank: 3, finalReached: 0, finalPoints: 20 },
-      { overallRank: 4, pilotName: 'WinsMore', uid: 1, timeTrialRank: 4, finalReached: 0, finalPoints: 12 },
+      { overallRank: 2, pilotName: 'ConsistentB', uid: 3, timeTrialRank: 2, finalReached: 0, finalPoints: 24, bestRaceLapMs: null },
+      { overallRank: 3, pilotName: 'ConsistentA', uid: 2, timeTrialRank: 3, finalReached: 0, finalPoints: 20, bestRaceLapMs: null },
+      { overallRank: 4, pilotName: 'WinsMore', uid: 1, timeTrialRank: 4, finalReached: 0, finalPoints: 12, bestRaceLapMs: null },
     ]);
 
     const summary = computeCupStandings(config, [r1, r2]);
@@ -165,16 +167,16 @@ describe('computeCupStandings', () => {
     const race2 = makeRace(
       'race-2',
       [
-        { overallRank: 1, pilotName: 'Alpha', uid: 1, timeTrialRank: 1, finalReached: 0, finalPoints: 20 },
-        { overallRank: 2, pilotName: 'Beta', uid: 2, timeTrialRank: 2, finalReached: 0, finalPoints: 10 },
+        { overallRank: 1, pilotName: 'Alpha', uid: 1, timeTrialRank: 1, finalReached: 0, finalPoints: 20, bestRaceLapMs: null },
+        { overallRank: 2, pilotName: 'Beta', uid: 2, timeTrialRank: 2, finalReached: 0, finalPoints: 10, bestRaceLapMs: null },
       ],
       1_700_000_000_000_000,
     );
     const race10 = makeRace(
       'race-10',
       [
-        { overallRank: 1, pilotName: 'Beta', uid: 2, timeTrialRank: 1, finalReached: 0, finalPoints: 20 },
-        { overallRank: 2, pilotName: 'Alpha', uid: 1, timeTrialRank: 2, finalReached: 0, finalPoints: 10 },
+        { overallRank: 1, pilotName: 'Beta', uid: 2, timeTrialRank: 1, finalReached: 0, finalPoints: 20, bestRaceLapMs: null },
+        { overallRank: 2, pilotName: 'Alpha', uid: 1, timeTrialRank: 2, finalReached: 0, finalPoints: 10, bestRaceLapMs: null },
       ],
       1_700_001_000_000_000,
     );
@@ -194,12 +196,12 @@ describe('computeCupStandings', () => {
     });
     const r1 = makeRace(
       'round-1',
-      [{ overallRank: 1, pilotName: 'VortexFPV', uid: null, timeTrialRank: 1, finalReached: 0, finalPoints: 10 }],
+      [{ overallRank: 1, pilotName: 'VortexFPV', uid: null, timeTrialRank: 1, finalReached: 0, finalPoints: 10, bestRaceLapMs: null }],
       1_700_000_000_000_000,
     );
     const r2 = makeRace(
       'round-2',
-      [{ overallRank: 2, pilotName: ' vortexfpv ', uid: 1001, timeTrialRank: 2, finalReached: 0, finalPoints: 8 }],
+      [{ overallRank: 2, pilotName: ' vortexfpv ', uid: 1001, timeTrialRank: 2, finalReached: 0, finalPoints: 8, bestRaceLapMs: null }],
       1_700_001_000_000_000,
     );
 

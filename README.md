@@ -79,12 +79,12 @@ cup_id = "2026-demo"
 - **Dynamic Broadcast Director (`?scene=auto`, default):** Automatically transitions across event stages from live `vd-cli` telemetry:
   - **Pre-race Countdown (`5..1`):** Centered Race Start card with the upcoming heat's expected grid lineup.
   - **Active Heat:** Left- or right-docked live position tower (`GREEN FLAG · RACING` on launch, then live placements, laps, elapsed race times, split gaps, and `+LAP` / `FINISH!` flashes).
-  - **Between Heats / Results Committed:** Automatically returns to centered **Time Trials Top-10** standings during Time Trials or the centered **Finals & Bump-Up Progression** bracket during Finals and Event Completed, then stays transparent in `LobbySetup` or when offline.
+  - **Between Heats / Post-Finals Complete:** Automatically returns to centered **Time Trials Top-10** standings during Time Trials or the centered **Finals & Bump-Up Progression** bracket while Finals are in progress, switches to the **Final Race Standings** view (all participants, points, fastest race lap highlight, and side-by-side Time Trials `3L` + best single lap) as soon as all Finals complete (before Firebase commit), and stays transparent in `LobbySetup` or when offline.
 - **Optional URL parameters:**
-  - `?scene=auto|hud|bracket|tt` — Lock to active-heat HUD only (`hud`), full A–Z Finals progression ladder (`bracket`), or Time Trials (`tt`).
+  - `?scene=auto|hud|bracket|tt|results` — Lock to active-heat HUD only (`hud`), full A–Z Finals progression ladder (`bracket`), Time Trials (`tt`), or Final Race Standings (`results`).
   - `?anchor=left|right` — Dock live heat tower on left (default) or right edge.
   - `?scale=0.5..2.0` — Uniform overlay scale (default `1`).
-  - `?demo=1|countdown|tt|finals&bg=checker` — Preview any dynamic stage offline (`?demo=1` live heat, `?demo=countdown` pre-race countdown, `?demo=tt` Time Trials leaderboard, `?demo=finals` Finals progression) on a checkerboard transparency grid.
+  - `?demo=1|countdown|tt|finals|results&bg=checker` — Preview any dynamic stage offline (`?demo=1` live heat, `?demo=countdown` pre-race countdown, `?demo=tt` Time Trials leaderboard, `?demo=finals` Finals progression, `?demo=results` Final Race Standings) on a checkerboard transparency grid.
   - `?source=local` / `?ws=ws://...` / `?rtdb=https://...` — Override telemetry transport.
 
 ---

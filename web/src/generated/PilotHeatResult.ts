@@ -36,4 +36,8 @@ finished: boolean,
 /**
  * Whether the pilot did not start (`DNS`) in an accepted heat.
  */
-dns: boolean, };
+dns: boolean, 
+/**
+ * Fastest single completed lap recorded during this Finals heat, if any.
+ */
+bestLapMs: RaceTimeMs | null, };

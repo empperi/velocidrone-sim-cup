@@ -5,6 +5,7 @@ import type { RaceFeedAdapter } from '../adapters/types';
 import OverlayBracketCard from '../components/overlay/OverlayBracketCard.vue';
 import OverlayCountdownCard from '../components/overlay/OverlayCountdownCard.vue';
 import OverlayPositionTower from '../components/overlay/OverlayPositionTower.vue';
+import OverlayResultsCard from '../components/overlay/OverlayResultsCard.vue';
 import OverlayStagingCard from '../components/overlay/OverlayStagingCard.vue';
 import { useLiveRaceFeed } from '../composables/useLiveRaceFeed';
 import type { EventPhase } from '../generated/EventPhase';
@@ -106,6 +107,14 @@ const activeFinalNode = computed(() =>
         :meta="meta"
         :finals="finals"
         :active-final-index="activeFinalIndex"
+      />
+
+      <OverlayResultsCard
+        v-else-if="displayMode === 'event-results'"
+        key="event-results"
+        :meta="meta"
+        :finals="finals"
+        :time-trials="timeTrials"
       />
     </Transition>
   </div>

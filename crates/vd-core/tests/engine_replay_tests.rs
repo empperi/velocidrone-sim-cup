@@ -602,3 +602,37 @@ fn set_heats_per_final_rejects_invalid_phase_and_bounds() -> Result<(), Box<dyn 
     ));
     Ok(())
 }
+
+#[test]
+fn completing_a_final_clears_active_final_and_live_heat_before_finalize()
+-> Result<(), Box<dyn Error>> {
+    let state = setup_finals_six_pilots()?;
+    let s = run_b_final_with_mismatch(state)?;
+    assert!(!s.all_finals_completed());
+    assert!(s.to_live_active_heat().is_some());
+
+    let a_snap = BTreeMap::from([
+        ("P1".to_owned(), tel(1, 3, 57, 58_000, true, 1)),
+        ("P2".to_owned(), tel(2, 3, 57, 59_000, true, 2)),
+        ("P3".to_owned(), tel(3, 3, 57, 60_000, true, 3)),
+        ("P4".to_owned(), tel(4, 3, 57, 61_000, true, 4)),
+    ]);
+    let (s, _) = finish_heat_with_snapshot(s, 70_000, a_snap);
+    let (post_finals, commit_out) = apply_command(
+        s,
+        UnixMicros::from_micros(72_000),
+        DirectorCommand::CommitHeat,
+    )?;
+
+    assert!(post_finals.all_finals_completed());
+    assert_eq!(post_finals.active_final_index, None);
+    assert_eq!(post_finals.to_live_active_heat(), None);
+    assert_eq!(post_finals.phase, EventPhase::FinalsRunning);
+    assert!(post_finals.active);
+    assert!(
+        commit_out
+            .diffs
+            .contains(&StateDiff::ActiveHeatUpdated(None))
+    );
+    Ok(())
+}
