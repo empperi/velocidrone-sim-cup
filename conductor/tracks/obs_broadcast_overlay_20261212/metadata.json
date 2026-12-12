@@ -1,8 +1,8 @@
 {
   "track_id": "obs_broadcast_overlay_20261212",
   "type": "feature",
-  "status": "in_progress",
+  "status": "completed",
   "description": "Transparent 1920x1080 OBS Broadcast Overlay (/overlay) with auto-switching F1/DCL-style live position tower, countdown, Call-to-Grid / Final Standings / Time Trials intermission cards, URL layout/preview controls (?scene, ?anchor, ?scale, ?bg=checker, ?demo=1), host-matched telemetry transport, and rust-embed static serving directly from vd-cli on http://127.0.0.1:9000/overlay.",
   "created_at": "2026-12-12T14:29:00+02:00",
-  "updated_at": "2026-12-12T14:29:00+02:00"
+  "updated_at": "2026-12-12T16:40:00+02:00"
 }

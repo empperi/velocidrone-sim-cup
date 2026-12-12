@@ -32,4 +32,4 @@ Follow TDD strictly for every code change (write failing tests first, confirm fa
 - [x] Run `npm --prefix web run lint`, `npm --prefix web run typecheck`, `npm --prefix web test -- --run`, and `npm --prefix web run build` (must run BEFORE Rust builds so `rust-embed` packs the latest bundle).
 - [x] Run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build -p vd-cli`, and `cargo build --release -p vd-cli`.
 - [x] Run a live HTTP + WebSocket smoke check against `vd-cli replay` verifying `GET /overlay`, hashed `/assets/*.js` & `/assets/*.css`, `GET /api/snapshot`, and `/ws` telemetry work cleanly on loopback.
-- [ ] Mark Track 11 `[x]` in `plan.md`, `metadata.json` (`status: "completed"`), `index.md`, and `conductor/tracks.md`, then commit cleanly after user verification.
+- [x] Mark Track 11 `[x]` in `plan.md`, `metadata.json` (`status: "completed"`), `index.md`, and `conductor/tracks.md`, then commit cleanly after user verification.
