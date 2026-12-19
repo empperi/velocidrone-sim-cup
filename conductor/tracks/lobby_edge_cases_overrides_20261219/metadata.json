@@ -1,0 +1,8 @@
+{
+  "track_id": "lobby_edge_cases_overrides_20261219",
+  "type": "feature",
+  "status": "new",
+  "description": "Race Director real-lobby edge cases: atomic manual Finals heat overrides (reorder / DQ / DNS) in vd-core & TUI, Time Trials pilot merge/rename modal in TUI, and season-wide CupConfig pilotAliases unification in web Cup Standings.",
+  "created_at": "2026-12-19T23:05:00+02:00",
+  "updated_at": "2026-12-19T23:05:00+02:00"
+}

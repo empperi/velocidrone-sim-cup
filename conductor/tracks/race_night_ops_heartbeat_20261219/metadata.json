@@ -1,0 +1,8 @@
+{
+  "track_id": "race_night_ops_heartbeat_20261219",
+  "type": "feature",
+  "status": "new",
+  "description": "Race-night operations and crash-proof live status: 60s /live/meta heartbeat in vd-cli, 3-minute staleness detection in web UI & external integration contract, vd-cli cup delete-race / delete-cup cleanup commands, vd-cli init starter config scaffolding, and pre-season v0.1.0 release checklist.",
+  "created_at": "2026-12-19T23:05:00+02:00",
+  "updated_at": "2026-12-19T23:05:00+02:00"
+}
