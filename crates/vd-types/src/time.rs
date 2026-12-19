@@ -116,11 +116,15 @@ impl FakeClock {
     /// Advances the clock forward by `delta`, saturating at `u64::MAX`.
     pub fn advance(&self, delta: Duration) {
         let delta_micros = duration_to_micros_saturating(delta);
-        let _ = self
-            .now_micros
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
-                Some(current.saturating_add(delta_micros))
-            });
+        let mut current = self.now_micros.load(Ordering::SeqCst);
+        while let Err(observed) = self.now_micros.compare_exchange_weak(
+            current,
+            current.saturating_add(delta_micros),
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        ) {
+            current = observed;
+        }
     }
 }
 
