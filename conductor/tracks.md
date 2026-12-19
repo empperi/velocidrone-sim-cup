@@ -20,6 +20,7 @@ Status legend: `[ ]` Pending / New · `[~]` In Progress · `[x]` Completed
 - [x] **Track: final_race_results_view_20261212** — Pre-finalize Final Race Standings view across `vd-core`, `vd-cli` TUI, Web (`/live` & `/races/:raceSlug`), and OBS (`/overlay`) once all Finals heats complete, fixing the phantom extra heat and highlighting points, fastest Finals lap, and side-by-side Time Trials (`3L` + single lap) (`./tracks/final_race_results_view_20261212/`)
 - [x] **Track: firebase_cicd_deploy_20261219** — GitHub Actions CI (Rust/Web/Python) & keyless WIF Firebase production deploy, production web hardening (demo-data build opt-out, empty `/live` offline state, Hosting cache/security headers, generic HTML metadata), generic deployment runbook, and dedicated FPV Finland cross-repo RTDB integration contract (`./tracks/firebase_cicd_deploy_20261219/`)
 - [x] **Track: vd_cli_firebase_auth_20261219** — Production `vd-cli` Firebase Auth (Email/Password + Secure Token auto-refresh for multi-hour races, `/__/firebase/init.json` API key discovery, `vd-cli auth login|status|logout`, and `vd-cli live clear`) (`./tracks/vd_cli_firebase_auth_20261219/`)
+- [ ] **Track: mobile_responsive_web_20261219** — Mobile-responsive web layout (`<= 640px`) with zero page-level horizontal overflow: compact stacked cards for Active Heat, Time Trials, Final Race Standings & Race Detail, sticky-Pilot inner scroll for Cup Standings, and `375px`/`390px` browser verification (OBS `/overlay` untouched) (`./tracks/mobile_responsive_web_20261219/`)
 
 ---
 
