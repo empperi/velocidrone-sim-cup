@@ -98,7 +98,7 @@ fn holeshot_lap_zero_does_not_record_bogus_lap() -> Result<(), Box<dyn Error>> {
     );
     assert!(tracker.on_race_data(UnixMicros::from_micros(200), &snap));
     let pilot_after_start = tracker.pilots.get("2Stroke").ok_or("missing 2Stroke")?;
-    assert!(pilot_after_start.completed_laps.is_empty());
+    assert_eq!(pilot_after_start.completed_laps, Vec::new());
 
     // Crossing from lap 1 -> lap 2 records Lap 1 duration.
     snap.insert(

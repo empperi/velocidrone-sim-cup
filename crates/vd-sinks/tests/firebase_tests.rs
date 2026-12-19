@@ -323,7 +323,7 @@ fn plan_rtdb_flush_releases_active_heat_at_exact_interval_boundary() {
         t_before,
         DEFAULT_MIN_ACTIVE_HEAT_INTERVAL,
     );
-    assert!(patches_before.is_empty());
+    assert_eq!(patches_before, Vec::new());
     assert_eq!(sent_before, Some(t0));
     assert_eq!(rem_before.active_heat, Some(Some(heat2)));
 
@@ -829,7 +829,7 @@ async fn fetch_cups_snapshot_handles_null_and_omitted_empty_arrays() {
     let publisher = FirebaseRtdbPublisher::new(config).unwrap();
 
     let empty = publisher.fetch_cups_snapshot().await.unwrap();
-    assert!(empty.is_empty());
+    assert_eq!(empty, BTreeMap::new());
 
     *mock_state.cups_response.lock().await = serde_json::json!({
         "2026-demo": {
@@ -861,11 +861,11 @@ async fn fetch_cups_snapshot_handles_null_and_omitted_empty_arrays() {
 
     let normalized = publisher.fetch_cups_snapshot().await.unwrap();
     let cup = normalized.get("2026-demo").expect("cup should exist");
-    assert!(cup.config.points_by_overall_rank.is_empty());
+    assert_eq!(cup.config.points_by_overall_rank, Vec::<u32>::new());
     let race = cup.races.get("01-opener").expect("race should exist");
-    assert!(race.time_trials.is_empty());
-    assert!(race.finals.is_empty());
-    assert!(race.overall_standings.is_empty());
+    assert_eq!(race.time_trials, Vec::new());
+    assert_eq!(race.finals, Vec::new());
+    assert_eq!(race.overall_standings, Vec::new());
 
     shutdown_tx.send(true).unwrap();
     handle.await.unwrap();

@@ -840,7 +840,7 @@ async fn session_outputs_publishes_cup_race_on_finalize_and_alerts_nonfatally_on
         alerts: Vec::new(),
     };
     let alerts = outputs.dispatch_output(&state, output.clone()).await?;
-    assert!(alerts.is_empty());
+    assert_eq!(alerts, Vec::new());
     assert!(outputs.export_path.exists());
     let calls = mock_state.calls.lock().await.clone();
     assert_eq!(calls.len(), 1);

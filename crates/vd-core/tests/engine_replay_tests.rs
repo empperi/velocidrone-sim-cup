@@ -182,7 +182,7 @@ fn replays_solo_abort_capture_and_discards_heat() -> Result<(), Box<dyn Error>> 
             .iter()
             .any(|a| matches!(a, DirectorAlert::HeatAborted))
     );
-    assert!(state.time_trials.is_empty());
+    assert_eq!(state.time_trials, Vec::new());
     assert_eq!(state.heat_tracker.pilots["Empperi"].completed_laps.len(), 2);
     Ok(())
 }
@@ -388,7 +388,7 @@ fn reopen_rename_remove_and_discard_commands_update_state() -> Result<(), Box<dy
         UnixMicros::from_micros(24_000),
         DirectorCommand::DiscardHeat,
     )?;
-    assert!(state.heat_tracker.pilots.is_empty());
+    assert_eq!(state.heat_tracker.pilots, BTreeMap::new());
     Ok(())
 }
 
@@ -488,7 +488,7 @@ fn finals_ready_to_commit_preserves_heat_and_alerts_on_next_start() -> Result<()
         UnixMicros::from_micros(67_000),
         &VelocidroneEvent::RaceData { pilots: next_snap },
     );
-    assert!(data_out.diffs.is_empty());
+    assert_eq!(data_out.diffs, Vec::new());
     assert_eq!(state.heat_tracker.lifecycle, HeatLifecycle::ReadyToCommit);
     assert_eq!(
         state.heat_tracker.pilots["P3"].last_time_ms,

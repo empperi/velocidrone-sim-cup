@@ -224,8 +224,8 @@ fn inspect_capture_file_reads_from_disk_and_handles_empty_session() {
     assert_eq!(report.duration, ElapsedMicros::from_micros(0));
     assert!(report.avg_frame_rate_hz.abs() < f64::EPSILON);
     assert_eq!(report.peak_1s_frame_rate, 0);
-    assert!(report.markers.is_empty());
-    assert!(report.shapes.is_empty());
+    assert_eq!(report.markers, Vec::new());
+    assert_eq!(report.shapes, Vec::new());
 
     let md = render_markdown_report(&report);
     assert!(md.contains("_None recorded._"));
