@@ -451,7 +451,7 @@ fn quit_modal_and_ctrl_c_and_hotkey_hints() {
         EventPhase::FinalsRunning,
         EventPhase::EventCompleted,
     ] {
-        assert!(!hotkey_hints(phase).is_empty());
+        assert_ne!(hotkey_hints(phase), "");
     }
 }
 
@@ -1195,7 +1195,7 @@ fn render_tui_all_finals_complete_shows_final_standings_fastest_lap_and_highligh
 
 fn assert_all_finals_complete_styles(buffer: &Buffer) {
     let fl_cells = find_text_cells(buffer, "22.000s *FL");
-    assert!(!fl_cells.is_empty());
+    assert_ne!(fl_cells, [] as [&ratatui::buffer::Cell; 0]);
     assert!(
         fl_cells
             .iter()
@@ -1203,7 +1203,7 @@ fn assert_all_finals_complete_styles(buffer: &Buffer) {
     );
 
     let p_cells = find_text_cells(buffer, " [P]  Finalize");
-    assert!(!p_cells.is_empty());
+    assert_ne!(p_cells, [] as [&ratatui::buffer::Cell; 0]);
     assert!(p_cells[..5].iter().all(|cell| cell.bg == Color::Green
         && cell.fg == Color::Black
         && cell.modifier.contains(Modifier::BOLD)));
