@@ -77,9 +77,13 @@ function deriveLiveStatus(
   connected: boolean,
   hasConnectedOnce: boolean,
   meta: LiveEventMeta | null,
+  receivedEmptyMeta: boolean,
 ): LiveConnectionStatus {
   if (!connected) {
     return hasConnectedOnce ? 'offline' : 'connecting';
+  }
+  if (receivedEmptyMeta) {
+    return 'offline';
   }
   if (meta !== null && !meta.active) {
     return 'offline';
@@ -99,9 +103,70 @@ function nextMetaWatermarks(
   };
 }
 
+interface FeedSnapshot {
+  readonly meta: LiveEventMeta | null;
+  readonly bracket: LiveBracketState | null;
+  readonly activeHeat: LiveActiveHeat | null;
+  readonly receivedEmptyMeta: boolean;
+  readonly watermarks: FeedWatermarks;
+}
+
+function emptyFeedSnapshot(): FeedSnapshot {
+  return {
+    meta: null,
+    bracket: null,
+    activeHeat: null,
+    receivedEmptyMeta: false,
+    watermarks: emptyWatermarks(),
+  };
+}
+
+function transitionMeta(snapshot: FeedSnapshot, nextMeta: LiveEventMeta | null): FeedSnapshot {
+  if (nextMeta === null) {
+    return { ...emptyFeedSnapshot(), receivedEmptyMeta: true };
+  }
+  if (isBeforeWatermark(snapshot.watermarks.meta, nextMeta.updatedAt)) {
+    return snapshot;
+  }
+  const resetSession = isNewSessionMeta(snapshot.meta, nextMeta);
+  return {
+    meta: nextMeta,
+    bracket: snapshot.bracket,
+    activeHeat: resetSession ? null : snapshot.activeHeat,
+    receivedEmptyMeta: false,
+    watermarks: nextMetaWatermarks(snapshot.watermarks, nextMeta, resetSession),
+  };
+}
+
+function transitionBracket(snapshot: FeedSnapshot, nextBracket: LiveBracketState): FeedSnapshot {
+  if (isBeforeWatermark(snapshot.watermarks.bracket, nextBracket.updatedAt)) {
+    return snapshot;
+  }
+  return {
+    ...snapshot,
+    bracket: nextBracket,
+    watermarks: { ...snapshot.watermarks, bracket: nextBracket.updatedAt },
+  };
+}
+
+function transitionActiveHeat(
+  snapshot: FeedSnapshot,
+  nextHeat: LiveActiveHeat | null,
+): FeedSnapshot {
+  if (nextHeat !== null && isBeforeWatermark(snapshot.watermarks.activeHeat, nextHeat.updatedAt)) {
+    return snapshot;
+  }
+  return {
+    ...snapshot,
+    activeHeat: nextHeat,
+    watermarks: { ...snapshot.watermarks, activeHeat: nextHeat === null ? null : nextHeat.updatedAt },
+  };
+}
+
 interface FeedStore {
   readonly connected: ShallowRef<boolean>;
   readonly hasConnectedOnce: ShallowRef<boolean>;
+  readonly receivedEmptyMeta: ShallowRef<boolean>;
   readonly meta: ShallowRef<LiveEventMeta | null>;
   readonly bracket: ShallowRef<LiveBracketState | null>;
   readonly activeHeat: ShallowRef<LiveActiveHeat | null>;
@@ -111,54 +176,41 @@ interface FeedStore {
 function createFeedState(): FeedStore {
   const hasConnectedOnce = shallowRef(false);
   const connected = shallowRef(false);
+  const receivedEmptyMeta = shallowRef(false);
   const meta = shallowRef<LiveEventMeta | null>(null);
   const bracket = shallowRef<LiveBracketState | null>(null);
   const activeHeat = shallowRef<LiveActiveHeat | null>(null);
-  let watermarks = emptyWatermarks();
+  let snapshot = emptyFeedSnapshot();
+  const commit = (next: FeedSnapshot): void => {
+    snapshot = next;
+    meta.value = next.meta;
+    bracket.value = next.bracket;
+    activeHeat.value = next.activeHeat;
+    receivedEmptyMeta.value = next.receivedEmptyMeta;
+  };
   const callbacks: RaceFeedCallbacks = {
-    onMeta(nextMeta: LiveEventMeta): void {
-      if (isBeforeWatermark(watermarks.meta, nextMeta.updatedAt)) {
-        return;
-      }
-      const resetSession = isNewSessionMeta(meta.value, nextMeta);
-      if (resetSession) {
-        activeHeat.value = null;
-      }
-      watermarks = nextMetaWatermarks(watermarks, nextMeta, resetSession);
-      meta.value = nextMeta;
-    },
-    onBracket(nextBracket: LiveBracketState): void {
-      if (isBeforeWatermark(watermarks.bracket, nextBracket.updatedAt)) {
-        return;
-      }
-      watermarks = { ...watermarks, bracket: nextBracket.updatedAt };
-      bracket.value = nextBracket;
-    },
-    onActiveHeat(nextHeat: LiveActiveHeat | null): void {
-      if (nextHeat !== null && isBeforeWatermark(watermarks.activeHeat, nextHeat.updatedAt)) {
-        return;
-      }
-      watermarks = { ...watermarks, activeHeat: nextHeat === null ? null : nextHeat.updatedAt };
-      activeHeat.value = nextHeat;
-    },
+    onMeta: (nextMeta) => commit(transitionMeta(snapshot, nextMeta)),
+    onBracket: (nextBracket) => commit(transitionBracket(snapshot, nextBracket)),
+    onActiveHeat: (nextHeat) => commit(transitionActiveHeat(snapshot, nextHeat)),
     onConnectionChange(isConnected: boolean): void {
       connected.value = isConnected;
       if (isConnected) {
         hasConnectedOnce.value = true;
-        watermarks = emptyWatermarks();
+        commit({ ...snapshot, receivedEmptyMeta: false, watermarks: emptyWatermarks() });
       }
     },
   };
-  return { connected, hasConnectedOnce, meta, bracket, activeHeat, callbacks };
+  return { connected, hasConnectedOnce, receivedEmptyMeta, meta, bracket, activeHeat, callbacks };
 }
 
 /**
  * Thin Vue composable binding a {@link RaceFeedAdapter} into `shallowRef` snapshots.
  */
 export function useLiveRaceFeed(adapter: RaceFeedAdapter): LiveRaceFeedState {
-  const { connected, hasConnectedOnce, meta, bracket, activeHeat, callbacks } = createFeedState();
+  const { connected, hasConnectedOnce, receivedEmptyMeta, meta, bracket, activeHeat, callbacks } =
+    createFeedState();
   const status = computed<LiveConnectionStatus>(() =>
-    deriveLiveStatus(connected.value, hasConnectedOnce.value, meta.value),
+    deriveLiveStatus(connected.value, hasConnectedOnce.value, meta.value, receivedEmptyMeta.value),
   );
   const unsubscribe = adapter.subscribe(callbacks);
 

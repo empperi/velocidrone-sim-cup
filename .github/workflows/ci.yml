@@ -1,0 +1,139 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    name: Web (lint, typecheck, test, prod build)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm --prefix web ci
+
+      - name: Lint
+        run: npm --prefix web run lint
+
+      - name: Typecheck
+        run: npm --prefix web run typecheck
+
+      - name: Test
+        run: npm --prefix web test -- --run
+
+      - name: Build production bundle
+        env:
+          VITE_DISABLE_STATIC_CUP_DATA: "true"
+        run: npm --prefix web run build
+
+      - name: Verify demo cup data is excluded from production bundle
+        shell: bash
+        run: |
+          test -d web/dist/assets
+          if grep -rnF -- "2026-demo" web/dist/assets; then
+            echo "::error::Found forbidden '2026-demo' reference in web/dist/assets"
+            exit 1
+          fi
+
+  rust:
+    name: Rust (fmt, clippy, test)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace
+
+  python-sim:
+    name: Python simulator tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run unit tests
+        run: python -m unittest discover -s scripts/tests -v
+
+  firebase-config:
+    name: Firebase config & rules validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Validate Firebase JSON files and RTDB security rules
+        shell: bash
+        run: |
+          node - <<'EOF'
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+
+          function readJson(filePath) {
+            return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+          }
+
+          const firebaseConfig = readJson('firebase.json');
+          const firebaseRc = readJson('.firebaserc');
+          const dbRules = readJson('database.rules.json');
+
+          assert.strictEqual(dbRules.rules['.read'], false, 'root .read must be false');
+          assert.strictEqual(dbRules.rules['.write'], false, 'root .write must be false');
+          assert.strictEqual(dbRules.rules.live['.read'], true, 'live .read must be true');
+          assert.strictEqual(dbRules.rules.live['.write'], 'auth != null', 'live .write must require auth');
+          assert.strictEqual(dbRules.rules.cups['.read'], true, 'cups .read must be true');
+          assert.strictEqual(dbRules.rules.cups['.write'], 'auth != null', 'cups .write must require auth');
+
+          assert.strictEqual(firebaseConfig.database.rules, 'database.rules.json', 'database.rules mismatch');
+          assert.strictEqual(firebaseConfig.hosting.public, 'web/dist', 'hosting.public mismatch');
+          assert.ok(Array.isArray(firebaseConfig.hosting.headers) && firebaseConfig.hosting.headers.length > 0, 'hosting.headers must be non-empty');
+          assert.ok(Array.isArray(firebaseConfig.hosting.rewrites) && firebaseConfig.hosting.rewrites.length > 0, 'hosting.rewrites must be non-empty');
+
+          assert.strictEqual(firebaseRc.projects.default, 'demo-velocidrone-sim-cup', '.firebaserc default project mismatch');
+
+          console.log('Firebase configuration and RTDB rules validation passed.');
+          EOF

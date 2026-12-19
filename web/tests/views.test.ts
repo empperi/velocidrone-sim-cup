@@ -330,6 +330,21 @@ describe('CupStandingsView & RaceDetailView', () => {
     });
     expect(missing.find('[data-testid="race-not-found"]').exists()).toBe(true);
   });
+
+  it('renders public empty state copy without developer paths when no cup datasets exist', () => {
+    const wrapper = mountWithCupProvider(
+      CupStandingsView,
+      {},
+      {
+        search: '',
+        envRtdbUrl: '',
+        staticDatasets: [],
+      },
+    );
+
+    expect(wrapper.text()).toContain('No Cup Seasons Published Yet');
+    expect(wrapper.text()).not.toContain('data/cups/');
+  });
 });
 
 describe('LiveRaceView', () => {
@@ -832,5 +847,19 @@ describe('LiveRaceView', () => {
 
     expect(wrapper.find('[data-testid="finals-bracket-panel"]').exists()).toBe(true);
     expect(wrapper.find('[data-testid="time-trial-panel"]').exists()).toBe(false);
+  });
+
+  it('renders offline state when connected to an empty production RTDB returning null meta', async () => {
+    const adapter = new FakeRaceFeedAdapter();
+    const wrapper = mount(LiveRaceView, {
+      ...ROUTER_STUB,
+      props: { adapter },
+    });
+
+    adapter.emitConnectionChange(true);
+    adapter.emitMeta(null);
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.find('[data-testid="live-offline"]').exists()).toBe(true);
   });
 });

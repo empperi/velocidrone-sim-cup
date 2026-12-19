@@ -20,9 +20,9 @@ export class FakeRaceFeedAdapter implements RaceFeedAdapter {
   }
 
   /**
-   * Broadcasts an event metadata update to all active subscribers.
+   * Broadcasts an event metadata update (or `null`) to all active subscribers.
    */
-  public emitMeta(meta: LiveEventMeta): void {
+  public emitMeta(meta: LiveEventMeta | null): void {
     this.subscribers.forEach((cb) => cb.onMeta(meta));
   }
 

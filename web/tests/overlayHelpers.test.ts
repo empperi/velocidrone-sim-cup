@@ -304,7 +304,7 @@ describe('DemoOverlayAdapter & selectOverlayAdapter', () => {
 
   it('emits demo meta, bracket, activeHeat, and connection immediately across demo presets', () => {
     const heatAdapter = new DemoOverlayAdapter();
-    const metas: LiveEventMeta[] = [];
+    const metas: Array<LiveEventMeta | null> = [];
     const brackets: LiveBracketState[] = [];
     const heats: Array<LiveActiveHeat | null> = [];
     const connections: boolean[] = [];
@@ -331,7 +331,7 @@ describe('DemoOverlayAdapter & selectOverlayAdapter', () => {
     });
     expect(countdownHeats).toEqual([DEMO_COUNTDOWN_HEAT]);
 
-    const ttMetas: LiveEventMeta[] = [];
+    const ttMetas: Array<LiveEventMeta | null> = [];
     const ttHeats: Array<LiveActiveHeat | null> = [];
     new DemoOverlayAdapter('tt').subscribe({
       onMeta: (m) => ttMetas.push(m),
@@ -351,7 +351,7 @@ describe('DemoOverlayAdapter & selectOverlayAdapter', () => {
     });
     expect(finalsHeats).toEqual([null]);
 
-    const resultsMetas: LiveEventMeta[] = [];
+    const resultsMetas: Array<LiveEventMeta | null> = [];
     const resultsBrackets: LiveBracketState[] = [];
     const resultsHeats: Array<LiveActiveHeat | null> = [];
     new DemoOverlayAdapter('results').subscribe({

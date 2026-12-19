@@ -43,17 +43,42 @@ function dispatchRootActiveHeat(
   }
 }
 
+function dispatchRootMeta(
+  data: Record<string, unknown>,
+  callbacks: RaceFeedCallbacks,
+  isPut: boolean,
+): void {
+  if (data.meta === null || (isPut && data.meta === undefined)) {
+    callbacks.onMeta(null);
+    return;
+  }
+  emitMetaIfValid(data.meta, callbacks);
+}
+
 function dispatchRootSnapshot(
   data: unknown,
   callbacks: RaceFeedCallbacks,
   isPut: boolean,
 ): void {
+  if (data === null) {
+    callbacks.onMeta(null);
+    callbacks.onActiveHeat(null);
+    return;
+  }
   if (!isRecord(data)) {
     return;
   }
-  emitMetaIfValid(data.meta, callbacks);
+  dispatchRootMeta(data, callbacks, isPut);
   emitBracketIfValid(data.standings_and_bracket, callbacks);
   dispatchRootActiveHeat(data, callbacks, isPut);
+}
+
+function dispatchMetaPath(data: unknown, callbacks: RaceFeedCallbacks): void {
+  if (data === null) {
+    callbacks.onMeta(null);
+    return;
+  }
+  emitMetaIfValid(data, callbacks);
 }
 
 function emitMetaIfValid(data: unknown, callbacks: RaceFeedCallbacks): void {
@@ -81,7 +106,7 @@ function dispatchRtdbEvent(
     return;
   }
   if (path === '/meta') {
-    emitMetaIfValid(data, callbacks);
+    dispatchMetaPath(data, callbacks);
     return;
   }
   if (path === '/standings_and_bracket') {

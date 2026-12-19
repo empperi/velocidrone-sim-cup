@@ -127,4 +127,31 @@ describe('useLiveRaceFeed', () => {
 
     scope.stop();
   });
+
+  it('transitions to offline, clears state, and resets watermarks on null meta', () => {
+    const adapter = new FakeRaceFeedAdapter();
+    const scope = effectScope();
+    const feed = scope.run(() => useLiveRaceFeed(adapter));
+    if (feed === undefined) {
+      throw new Error('useLiveRaceFeed scope returned undefined');
+    }
+
+    adapter.emitConnectionChange(true);
+    adapter.emitMeta(makeMeta(5_000, 'Active Event'));
+    adapter.emitBracket(makeBracket(5_000, 'ActivePilot'));
+    adapter.emitActiveHeat(makeActiveHeat(5_000, 2));
+    expect(feed.status.value).toBe('live');
+
+    adapter.emitMeta(null);
+    expect(feed.status.value).toBe('offline');
+    expect(feed.meta.value).toBeNull();
+    expect(feed.bracket.value).toBeNull();
+    expect(feed.activeHeat.value).toBeNull();
+
+    adapter.emitMeta(makeMeta(1_000, 'Fresh Event'));
+    expect(feed.status.value).toBe('live');
+    expect(feed.meta.value?.title).toBe('Fresh Event');
+
+    scope.stop();
+  });
 });

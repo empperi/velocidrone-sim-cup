@@ -7,9 +7,9 @@ import type { LiveEventMeta } from '../generated/LiveEventMeta';
  */
 export interface RaceFeedCallbacks {
   /**
-   * Invoked when event metadata changes (`/live/meta`).
+   * Invoked when event metadata changes or clears (`/live/meta`).
    */
-  readonly onMeta: (meta: LiveEventMeta) => void;
+  readonly onMeta: (meta: LiveEventMeta | null) => void;
   /**
    * Invoked when Time Trial or Finals bracket state updates (`/live/standings_and_bracket`).
    */

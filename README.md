@@ -89,6 +89,15 @@ cup_id = "2026-demo"
 
 ---
 
+## Production Deployment & Site Integration
+
+Production hosting deploys to a dedicated Firebase project via keyless GitHub Actions OIDC, building the web bundle with `VITE_DISABLE_STATIC_CUP_DATA=true` so demo datasets under `data/cups/` are excluded.
+
+- **Deployment Runbook (generic):** [`docs/deployment.md`](./docs/deployment.md) — Firebase project setup, GCP Workload Identity Federation, GitHub `production` environment variables, custom subdomain setup, and `vd-cli` auth notes.
+- **FPV Finland Website Integration Contract:** [`docs/fpvfinland-integration.md`](./docs/fpvfinland-integration.md) — read-only RTDB JSON/SSE endpoints, payload schemas, normalization caveats, and canonical deep links for the separate `fpvfinland.fi` repository.
+
+---
+
 ## Development
 
 ### Tech Stack

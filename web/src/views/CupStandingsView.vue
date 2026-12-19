@@ -170,8 +170,8 @@ function raceLinkPath(cupId: string, raceSlug: string): string {
     <p class="muted">Connecting to Firebase Realtime Database…</p>
   </section>
 
-  <section v-else class="panel offline-card">
-    <h1 class="page-title">No Cup Data Found</h1>
-    <p class="muted">Add a cup configuration under data/cups/ or publish a cup to Firebase.</p>
+  <section v-else class="panel offline-card" data-testid="cup-empty">
+    <h1 class="page-title">No Cup Seasons Published Yet</h1>
+    <p class="muted">Season standings will appear here once the first round is configured.</p>
   </section>
 </template>

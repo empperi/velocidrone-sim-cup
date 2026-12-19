@@ -1,0 +1,80 @@
+name: Deploy Firebase Production
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'web/**'
+      - 'firebase.json'
+      - 'database.rules.json'
+      - '.github/workflows/firebase-deploy.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: firebase-deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    name: Build and deploy to Firebase
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate required deployment variables
+        shell: bash
+        env:
+          FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
+          GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          GCP_SERVICE_ACCOUNT: ${{ vars.GCP_SERVICE_ACCOUNT }}
+        run: |
+          missing=()
+          test -n "${FIREBASE_PROJECT_ID}" || missing+=("FIREBASE_PROJECT_ID")
+          test -n "${GCP_WORKLOAD_IDENTITY_PROVIDER}" || missing+=("GCP_WORKLOAD_IDENTITY_PROVIDER")
+          test -n "${GCP_SERVICE_ACCOUNT}" || missing+=("GCP_SERVICE_ACCOUNT")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Missing required GitHub variables: ${missing[*]}. Configure them per docs/deployment.md."
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm --prefix web ci
+
+      - name: Lint
+        run: npm --prefix web run lint
+
+      - name: Typecheck
+        run: npm --prefix web run typecheck
+
+      - name: Test
+        run: npm --prefix web test -- --run
+
+      - name: Build production bundle
+        env:
+          VITE_DISABLE_STATIC_CUP_DATA: "true"
+          VITE_FIREBASE_RTDB_URL: ${{ vars.VITE_FIREBASE_RTDB_URL }}
+        run: npm --prefix web run build
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Deploy Hosting and RTDB rules
+        env:
+          FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
+        run: npx --yes firebase-tools deploy --only hosting,database --project "${FIREBASE_PROJECT_ID}" --non-interactive

@@ -1,0 +1,8 @@
+{
+  "track_id": "firebase_cicd_deploy_20261219",
+  "type": "feature",
+  "status": "completed",
+  "description": "GitHub Actions CI (Rust, Web, Python, Firebase config) and keyless Workload Identity Federation (OIDC) production deploy to Firebase Hosting & RTDB rules, production web hardening (demo-data build opt-out, empty /live offline state, Hosting cache/security headers, generic HTML metadata), generic deployment runbook, and dedicated FPV Finland cross-repo public RTDB integration contract.",
+  "created_at": "2026-12-19T17:45:00+02:00",
+  "updated_at": "2026-12-19T18:00:00+02:00"
+}

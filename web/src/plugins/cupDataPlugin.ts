@@ -83,9 +83,26 @@ export function loadCupDatasetsFromDir(cupsRootDir: string): readonly LoadedCupD
 }
 
 /**
+ * Options controlling static Cup dataset loading in {@link cupDataPlugin}.
+ */
+export interface CupDataPluginOptions {
+  readonly env?: Record<string, string | undefined> | undefined;
+}
+
+/**
+ * Returns `false` when `VITE_DISABLE_STATIC_CUP_DATA` opts out of bundled static Cup datasets.
+ */
+export function shouldLoadStaticCupData(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  const flag = env.VITE_DISABLE_STATIC_CUP_DATA?.trim().toLowerCase();
+  return flag !== 'true' && flag !== '1';
+}
+
+/**
  * Vite plugin exposing precomputed static Cup standings via `virtual:cup-data`.
  */
-export function cupDataPlugin(): Plugin {
+export function cupDataPlugin(options: CupDataPluginOptions = {}): Plugin {
   let rootDir = process.cwd();
 
   return {
@@ -102,6 +119,9 @@ export function cupDataPlugin(): Plugin {
     load(id: string): string | null {
       if (id !== RESOLVED_VIRTUAL_MODULE_ID) {
         return null;
+      }
+      if (!shouldLoadStaticCupData(options.env ?? process.env)) {
+        return 'export const cupDatasets = [];';
       }
       const cupsRoot = path.resolve(rootDir, '../data/cups');
       const datasets = loadCupDatasetsFromDir(cupsRoot);

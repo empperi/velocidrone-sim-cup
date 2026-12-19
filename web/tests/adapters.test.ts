@@ -160,7 +160,7 @@ describe('LocalWebSocketAdapter', () => {
       },
     });
 
-    const receivedMeta: LiveEventMeta[] = [];
+    const receivedMeta: Array<LiveEventMeta | null> = [];
     const receivedHeats: Array<LiveActiveHeat | null> = [];
     const connections: boolean[] = [];
 
@@ -212,7 +212,7 @@ describe('FirebaseRtdbAdapter & FakeRaceFeedAdapter', () => {
       },
     });
 
-    const metas: LiveEventMeta[] = [];
+    const metas: Array<LiveEventMeta | null> = [];
     const brackets: LiveBracketState[] = [];
     const heats: Array<LiveActiveHeat | null> = [];
     const connections: boolean[] = [];
@@ -512,6 +512,67 @@ describe('FirebaseRtdbAdapter & FakeRaceFeedAdapter', () => {
     expect(urls).toEqual([
       'http://127.0.0.1:9005/live.json?ns=demo-velocidrone-sim-cup-default-rtdb',
     ]);
+  });
+
+  it('emits null meta and clears active heat on empty or cleared RTDB snapshots', () => {
+    const created: FakeEventSource[] = [];
+    const adapter = new FirebaseRtdbAdapter({
+      rtdbUrl: 'https://demo.firebaseio.com',
+      createEventSource: () => {
+        const source = new FakeEventSource();
+        created.push(source);
+        return source;
+      },
+    });
+
+    const metas: Array<LiveEventMeta | null> = [];
+    const heats: Array<LiveActiveHeat | null> = [];
+    adapter.subscribe({
+      onMeta: (m) => metas.push(m),
+      onBracket: () => undefined,
+      onActiveHeat: (h) => heats.push(h),
+      onConnectionChange: () => undefined,
+    });
+
+    const source = requireDefined(created[0]);
+    source.emit(
+      'put',
+      new MessageEvent('put', {
+        data: JSON.stringify({ path: '/', data: null }),
+      }),
+    );
+    expect(metas).toEqual([null]);
+    expect(heats).toEqual([null]);
+
+    source.emit(
+      'put',
+      new MessageEvent('put', {
+        data: JSON.stringify({
+          path: '/',
+          data: { standings_and_bracket: SAMPLE_BRACKET },
+        }),
+      }),
+    );
+    expect(metas).toEqual([null, null]);
+
+    source.emit(
+      'put',
+      new MessageEvent('put', {
+        data: JSON.stringify({
+          path: '/',
+          data: { meta: null },
+        }),
+      }),
+    );
+    expect(metas).toEqual([null, null, null]);
+
+    source.emit(
+      'put',
+      new MessageEvent('put', {
+        data: JSON.stringify({ path: '/meta', data: null }),
+      }),
+    );
+    expect(metas).toEqual([null, null, null, null]);
   });
 });
 
