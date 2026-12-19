@@ -150,32 +150,34 @@ Notes:
 
 ---
 
-## Step 4: Connect a Custom Subdomain
-
-1. In the Firebase Console, go to **Build → Hosting → Add custom domain**.
-2. Enter your subdomain (for example, `simcup.example.org`).
-3. Create the **TXT** verification record shown by Firebase in your DNS provider and wait for verification.
-4. Create the **A** record(s) (or remove conflicting A/AAAA/CNAME records) as instructed by Firebase.
-5. Wait for Firebase Hosting to finish **automatic managed SSL certificate provisioning** (typically 15–60 minutes after DNS propagates).
-6. Verify `https://simcup.example.org` loads over HTTPS with a valid certificate.
-
----
-
-## Step 5: Trigger First Deployment & Verify
+## Step 4: Trigger First Deployment & Verify
 
 The workflow `.github/workflows/firebase-deploy.yml` runs automatically on pushes to `main` touching `web/**`, `firebase.json`, `database.rules.json`, or the workflow file itself, and can also be started manually.
 
 1. Open **Actions → Deploy Firebase Production → Run workflow** (branch `main`).
 2. Confirm the workflow succeeds. During the build step, CI sets `VITE_DISABLE_STATIC_CUP_DATA=true` so demo data under `data/cups/` is excluded from `web/dist`.
 3. Verify the deployed endpoints:
-   - **Hosting & SPA routing:** Open `https://<PROJECT_ID>.web.app/` (and `https://simcup.example.org/` once DNS is active). On an empty database, `/` should show the spectator empty state (*No Cup Seasons Published Yet*) and `/live` should show the **Offline** state rather than a pulsing live indicator.
-   - **Runtime Firebase discovery:** Request `https://simcup.example.org/__/firebase/init.json` and confirm it returns JSON containing the expected `databaseURL`.
+   - **Hosting & SPA routing:** Open `https://<PROJECT_ID>.web.app/`. On an empty database, `/` should show the spectator empty state (*No Cup Seasons Published Yet*) and `/live` should show the **Offline** state rather than a pulsing live indicator.
+   - **Runtime Firebase discovery:** Request `https://<PROJECT_ID>.web.app/__/firebase/init.json` and confirm it returns JSON containing the expected `databaseURL`.
    - **Security rules:**
      - `GET https://<RTDB_URL>/live/meta.json` returns `200 OK` with `null` (until first event stream) or a `LiveEventMeta` object.
      - `GET https://<RTDB_URL>/cups.json` returns `200 OK` with `null` or published cups.
      - `GET https://<RTDB_URL>/.json` (root read) returns `401 Unauthorized` / `Permission denied`.
      - Unauthenticated `PUT` to `/live/meta.json` or `/cups/test/config.json` returns `401 Unauthorized` / `Permission denied`.
    - **Security & cache headers:** Confirm HTML responses send `Cache-Control: no-cache, no-store, must-revalidate`, `/assets/**` sends `Cache-Control: public, max-age=31536000, immutable`, and responses include `X-Content-Type-Options: nosniff` and `Referrer-Policy: strict-origin-when-cross-origin`.
+
+---
+
+## Step 5: Connect a Custom Subdomain
+
+Once Hosting has been initialized (either via the first deployment in Step 4 or by clicking through **Get started**), the Hosting dashboard displays the **Add custom domain** button.
+
+1. In the Firebase Console, go to **Build → Hosting → Add custom domain**.
+2. Enter your subdomain (for example, `simcup.example.org`).
+3. Create the **TXT** verification record shown by Firebase in your DNS provider and wait for verification.
+4. Create the **A** record(s) (or remove conflicting A/AAAA/CNAME records) as instructed by Firebase.
+5. Wait for Firebase Hosting to finish **automatic managed SSL certificate provisioning** (typically 15–60 minutes after DNS propagates).
+6. Verify `https://simcup.example.org` and `https://simcup.example.org/__/firebase/init.json` load over HTTPS with a valid certificate.
 
 ---
 
