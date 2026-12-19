@@ -8,11 +8,12 @@ use std::time::Duration;
 use axum::Router;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header::AUTHORIZATION};
-use axum::routing::{get, patch, put};
+use axum::routing::{delete, get, patch, put};
 use serde_json::Value;
 use tokio::sync::{Mutex, mpsc, watch};
 use vd_sinks::{
-    DEFAULT_MIN_ACTIVE_HEAT_INTERVAL, FirebaseRtdbConfig, FirebaseRtdbPublisher,
+    CachedIdToken, DEFAULT_MIN_ACTIVE_HEAT_INTERVAL, DEFAULT_TOKEN_REFRESH_MARGIN,
+    FirebaseAuthSource, FirebaseRefreshAuthConfig, FirebaseRtdbConfig, FirebaseRtdbPublisher,
     FirebaseSinkUpdate, PendingPatches, RtdbCupRecord, RtdbSubtree, SinkError,
     build_cup_config_url, build_cup_race_url, build_cups_root_url, build_rtdb_path_url,
     build_subtree_url, plan_rtdb_flush, retry_backoff_delay, run_firebase_publisher,
@@ -81,6 +82,24 @@ async fn handle_mock_delete(
     state.patches.lock().await.push(RecordedPatch {
         method: "DELETE".to_owned(),
         path: format!("/live/{file}"),
+        ns: query.get("ns").cloned(),
+        auth: extract_auth(&headers, &query),
+        body: Value::Null,
+    });
+    (StatusCode::OK, "null".to_owned())
+}
+
+async fn handle_mock_delete_live_root(
+    State(state): State<MockRtdbState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> (StatusCode, String) {
+    if let Some((status, msg)) = state.fail_status.lock().await.clone() {
+        return (status, msg);
+    }
+    state.patches.lock().await.push(RecordedPatch {
+        method: "DELETE".to_owned(),
+        path: "/live.json".to_owned(),
         ns: query.get("ns").cloned(),
         auth: extract_auth(&headers, &query),
         body: Value::Null,
@@ -194,6 +213,7 @@ async fn spawn_mock_rtdb(
         cups_response: Arc::new(Mutex::new(Value::Null)),
     };
     let app = Router::new()
+        .route("/live.json", delete(handle_mock_delete_live_root))
         .route(
             "/live/{file}",
             patch(handle_mock_patch).delete(handle_mock_delete),
@@ -933,6 +953,123 @@ async fn http_error_bodies_collapse_multiline_json_to_single_line() {
                 && !body.contains('\r')
                 && body == "{ \"error\" : \"Permission denied\" }"
     ));
+
+    shutdown_tx.send(true).unwrap();
+    handle.await.unwrap();
+}
+
+#[tokio::test]
+async fn publisher_delete_live_root_sends_delete_with_resolved_auth() {
+    let (bound, mock_state, shutdown_tx, handle) = spawn_mock_rtdb(None).await.unwrap();
+    let config = FirebaseRtdbConfig::with_auth_source(
+        format!("http://{bound}?ns=demo"),
+        FirebaseAuthSource::StaticToken("director-id-token".to_owned()),
+    )
+    .unwrap();
+    let publisher = FirebaseRtdbPublisher::new(config).unwrap();
+
+    publisher.delete_live_root().await.unwrap();
+
+    let recorded = mock_state.patches.lock().await.clone();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].method, "DELETE");
+    assert_eq!(recorded[0].path, "/live.json");
+    assert_eq!(recorded[0].ns.as_deref(), Some("demo"));
+    assert_eq!(recorded[0].auth.as_deref(), Some("director-id-token"));
+
+    shutdown_tx.send(true).unwrap();
+    handle.await.unwrap();
+}
+
+async fn handle_mock_patch_require_fresh_token(
+    State(state): State<MockRtdbState>,
+    Path(file): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    axum::Json(body): axum::Json<Value>,
+) -> (StatusCode, String) {
+    let auth = extract_auth(&headers, &query);
+    state.patches.lock().await.push(RecordedPatch {
+        method: "PATCH".to_owned(),
+        path: format!("/live/{file}"),
+        ns: query.get("ns").cloned(),
+        auth: auth.clone(),
+        body,
+    });
+    if auth.as_deref() == Some("fresh-id-after-401") {
+        (StatusCode::OK, "null".to_owned())
+    } else {
+        (StatusCode::UNAUTHORIZED, "token expired".to_owned())
+    }
+}
+
+async fn handle_mock_token_refresh() -> axum::Json<Value> {
+    axum::Json(serde_json::json!({
+        "id_token": "fresh-id-after-401",
+        "refresh_token": "rotated-refresh",
+        "expires_in": "3600"
+    }))
+}
+
+async fn spawn_rtdb_with_token_refresh() -> Result<
+    (
+        SocketAddr,
+        MockRtdbState,
+        watch::Sender<bool>,
+        tokio::task::JoinHandle<()>,
+    ),
+    String,
+> {
+    let rtdb_state = MockRtdbState::default();
+    let app = Router::new()
+        .route("/live/{file}", patch(handle_mock_patch_require_fresh_token))
+        .route("/v1/token", axum::routing::post(handle_mock_token_refresh))
+        .with_state(rtdb_state.clone());
+    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .map_err(|err| err.to_string())?;
+    let bound = listener.local_addr().map_err(|err| err.to_string())?;
+    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                let _ = shutdown_rx.wait_for(|stop| *stop).await;
+            })
+            .await;
+    });
+    Ok((bound, rtdb_state, shutdown_tx, handle))
+}
+
+#[tokio::test]
+async fn publisher_with_refresh_token_retries_once_on_401_after_forced_refresh() {
+    let (bound, rtdb_state, shutdown_tx, handle) = spawn_rtdb_with_token_refresh().await.unwrap();
+    let clock = Arc::new(FakeClock::new(UnixMicros::from_micros(1_000_000)));
+    let auth_source = FirebaseAuthSource::RefreshToken(FirebaseRefreshAuthConfig {
+        api_key: "test-api-key".to_owned(),
+        refresh_token: "initial-refresh".to_owned(),
+        email: Some("director@example.com".to_owned()),
+        cached_id_token: Some(CachedIdToken {
+            id_token: "stale-id-token".to_owned(),
+            expires_at: clock.now().saturating_add(Duration::from_secs(3600)),
+        }),
+        secure_token_base_url: format!("http://{bound}/v1"),
+        persist_path: None,
+        refresh_margin: DEFAULT_TOKEN_REFRESH_MARGIN,
+    });
+    let config =
+        FirebaseRtdbConfig::with_auth_source(format!("http://{bound}"), auth_source).unwrap();
+    let publisher = FirebaseRtdbPublisher::with_clock(config, clock).unwrap();
+
+    publisher
+        .patch_subtree(RtdbSubtree::Meta, &serde_json::json!({"active": true}))
+        .await
+        .unwrap();
+
+    let recorded = rtdb_state.patches.lock().await.clone();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0].auth.as_deref(), Some("stale-id-token"));
+    assert_eq!(recorded[1].auth.as_deref(), Some("fresh-id-after-401"));
 
     shutdown_tx.send(true).unwrap();
     handle.await.unwrap();

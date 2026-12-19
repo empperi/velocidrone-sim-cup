@@ -8,10 +8,11 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 use url::Url;
-use vd_types::time::{Clock, UnixMicros};
+use vd_types::time::{Clock, SystemClock, UnixMicros};
 use vd_types::{CupConfig, EventResult, LiveActiveHeat, LiveBracketState, LiveEventMeta};
 
 use crate::error::SinkError;
+use crate::firebase_auth::{FirebaseAuthSource, FirebaseTokenManager, ResolvedAuthToken};
 
 /// Default minimum interval between `/live/active_heat.json` writes (`250ms` = 4 Hz max).
 pub const DEFAULT_MIN_ACTIVE_HEAT_INTERVAL: Duration = Duration::from_millis(250);
@@ -176,8 +177,8 @@ fn build_patch<T: Serialize>(subtree: RtdbSubtree, value: &T) -> Option<RtdbPatc
 pub struct FirebaseRtdbConfig {
     /// Base Firebase Realtime Database URL (must begin with `http://` or `https://`).
     pub database_url: String,
-    /// Optional Firebase database secret or auth token (redacted in `Debug` output).
-    pub auth_token: Option<String>,
+    /// Authentication strategy for outbound RTDB requests (redacted in `Debug` output).
+    pub auth_source: FirebaseAuthSource,
     /// Minimum interval between `/live/active_heat.json` writes (default `250ms`).
     pub min_active_heat_interval: Duration,
 }
@@ -187,24 +188,35 @@ impl fmt::Debug for FirebaseRtdbConfig {
         formatter
             .debug_struct("FirebaseRtdbConfig")
             .field("database_url", &self.database_url)
-            .field(
-                "auth_token",
-                &self.auth_token.as_ref().map(|_| "[REDACTED]"),
-            )
+            .field("auth_source", &self.auth_source)
             .field("min_active_heat_interval", &self.min_active_heat_interval)
             .finish()
     }
 }
 
 impl FirebaseRtdbConfig {
-    /// Constructs and validates a [`FirebaseRtdbConfig`] with the default 4 Hz active-heat cap.
+    /// Constructs and validates a [`FirebaseRtdbConfig`] with an optional static token and the
+    /// default 4 Hz active-heat cap.
     pub fn new(
         database_url: impl Into<String>,
         auth_token: Option<String>,
     ) -> Result<Self, SinkError> {
+        let auth_source = match auth_token {
+            Some(token) => FirebaseAuthSource::StaticToken(token),
+            None => FirebaseAuthSource::None,
+        };
+        Self::with_auth_source(database_url, auth_source)
+    }
+
+    /// Constructs and validates a [`FirebaseRtdbConfig`] with an explicit [`FirebaseAuthSource`]
+    /// and the default 4 Hz active-heat cap.
+    pub fn with_auth_source(
+        database_url: impl Into<String>,
+        auth_source: FirebaseAuthSource,
+    ) -> Result<Self, SinkError> {
         let config = Self {
             database_url: database_url.into(),
-            auth_token,
+            auth_source,
             min_active_heat_interval: DEFAULT_MIN_ACTIVE_HEAT_INTERVAL,
         };
         config.validate()?;
@@ -213,7 +225,7 @@ impl FirebaseRtdbConfig {
 
     /// Validates that `database_url` is a well-formed `http://` or `https://` URL.
     pub fn validate(&self) -> Result<(), SinkError> {
-        let _ = parse_rtdb_base_url(&self.database_url)?;
+        let _ = parse_http_base_url(&self.database_url, "database_url")?;
         Ok(())
     }
 
@@ -254,7 +266,7 @@ pub fn validate_rtdb_slug(slug: &str) -> Result<(), SinkError> {
 /// Appends `json_path` cleanly onto `database_url`'s path before any existing query string
 /// (preserving emulator `?ns=...` query parameters) without introducing double slashes.
 pub fn build_rtdb_path_url(database_url: &str, json_path: &str) -> Result<String, SinkError> {
-    let mut parsed = parse_rtdb_base_url(database_url)?;
+    let mut parsed = parse_http_base_url(database_url, "database_url")?;
     let joined = join_rtdb_path(parsed.path(), json_path);
     parsed.set_path(&joined);
     Ok(parsed.to_string())
@@ -290,25 +302,36 @@ pub fn build_cups_root_url(database_url: &str) -> Result<String, SinkError> {
     build_rtdb_path_url(database_url, "/cups.json")
 }
 
-fn parse_rtdb_base_url(raw: &str) -> Result<Url, SinkError> {
+/// Builds a `reqwest::Client` with the standard sink timeout, disabling HTTP proxies for
+/// loopback targets.
+pub fn build_http_client_for_url(url: &str) -> Result<reqwest::Client, SinkError> {
+    let builder = reqwest::Client::builder().timeout(HTTP_REQUEST_TIMEOUT);
+    let builder = if is_loopback_url(url) {
+        builder.no_proxy()
+    } else {
+        builder
+    };
+    Ok(builder.build()?)
+}
+
+pub(crate) fn parse_http_base_url(raw: &str, label: &str) -> Result<Url, SinkError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
-        return Err(SinkError::InvalidConfig(
-            "database_url must include a valid host without whitespace".to_owned(),
-        ));
+        return Err(SinkError::InvalidConfig(format!(
+            "{label} must include a valid host without whitespace"
+        )));
     }
-    let parsed = Url::parse(trimmed).map_err(|err| {
-        SinkError::InvalidConfig(format!("invalid database_url `{trimmed}`: {err}"))
-    })?;
+    let parsed = Url::parse(trimmed)
+        .map_err(|err| SinkError::InvalidConfig(format!("invalid {label} `{trimmed}`: {err}")))?;
     if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(SinkError::InvalidConfig(
-            "database_url must start with http:// or https://".to_owned(),
-        ));
+        return Err(SinkError::InvalidConfig(format!(
+            "{label} must start with http:// or https://"
+        )));
     }
     if parsed.host_str().is_none_or(str::is_empty) {
-        return Err(SinkError::InvalidConfig(
-            "database_url must include a valid host without whitespace".to_owned(),
-        ));
+        return Err(SinkError::InvalidConfig(format!(
+            "{label} must include a valid host without whitespace"
+        )));
     }
     Ok(parsed)
 }
@@ -325,19 +348,60 @@ fn join_rtdb_path(base_path: &str, json_path: &str) -> String {
     format!("{prefix}/{suffix}")
 }
 
-fn collapse_whitespace(raw: &str) -> String {
+pub(crate) fn collapse_whitespace(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn is_bearer_token(token: &str) -> bool {
-    token == "owner" || token.starts_with("ya29.")
-}
-
 fn is_loopback_url(raw: &str) -> bool {
-    let Ok(parsed) = parse_rtdb_base_url(raw) else {
+    let Ok(parsed) = parse_http_base_url(raw, "url") else {
         return false;
     };
     matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
+}
+
+fn build_auth_client(
+    auth_source: &FirebaseAuthSource,
+    rtdb_client: &reqwest::Client,
+) -> Result<reqwest::Client, SinkError> {
+    match auth_source {
+        FirebaseAuthSource::RefreshToken(cfg) => {
+            build_http_client_for_url(&cfg.secure_token_base_url)
+        }
+        FirebaseAuthSource::None | FirebaseAuthSource::StaticToken(_) => Ok(rtdb_client.clone()),
+    }
+}
+
+fn apply_resolved_auth(
+    request: reqwest::RequestBuilder,
+    token: Option<&ResolvedAuthToken>,
+) -> reqwest::RequestBuilder {
+    match token {
+        Some(ResolvedAuthToken::Bearer(value)) => request.bearer_auth(value),
+        Some(ResolvedAuthToken::QueryAuth(value)) => request.query(&[("auth", value)]),
+        None => request,
+    }
+}
+
+async fn send_with_token(
+    request: reqwest::RequestBuilder,
+    token: Option<&ResolvedAuthToken>,
+) -> Result<reqwest::Response, SinkError> {
+    apply_resolved_auth(request, token)
+        .send()
+        .await
+        .map_err(|err| SinkError::Http(err.without_url()))
+}
+
+async fn ensure_success(response: reqwest::Response) -> Result<reqwest::Response, SinkError> {
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    let body = collapse_whitespace(&response.text().await.unwrap_or_default());
+    Err(SinkError::HttpStatus {
+        status: status.as_u16(),
+        body,
+    })
 }
 
 /// Returns the bounded retry backoff delay (`1s -> 2s -> 5s` cap) for a consecutive failure
@@ -350,26 +414,37 @@ pub const fn retry_backoff_delay(failure_step: u32) -> Duration {
     }
 }
 
-/// Async Firebase Realtime Database REST `PATCH` / `DELETE` publisher backed by `reqwest`
-/// (`rustls-tls`).
+/// Async Firebase Realtime Database REST `PATCH` / `PUT` / `GET` / `DELETE` publisher backed by
+/// `reqwest` (`rustls-tls`) and [`FirebaseTokenManager`].
 #[derive(Debug, Clone)]
 pub struct FirebaseRtdbPublisher {
     client: reqwest::Client,
     config: FirebaseRtdbConfig,
+    token_manager: FirebaseTokenManager,
 }
 
 impl FirebaseRtdbPublisher {
-    /// Creates a new [`FirebaseRtdbPublisher`] after validating `config`.
+    /// Creates a new [`FirebaseRtdbPublisher`] using [`SystemClock`] after validating `config`.
     pub fn new(config: FirebaseRtdbConfig) -> Result<Self, SinkError> {
+        Self::with_clock(config, Arc::new(SystemClock))
+    }
+
+    /// Creates a new [`FirebaseRtdbPublisher`] using an injected [`Clock`] for token refresh
+    /// expiry checks.
+    pub fn with_clock(
+        config: FirebaseRtdbConfig,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, SinkError> {
         config.validate()?;
-        let builder = reqwest::Client::builder().timeout(HTTP_REQUEST_TIMEOUT);
-        let builder = if is_loopback_url(&config.database_url) {
-            builder.no_proxy()
-        } else {
-            builder
-        };
-        let client = builder.build()?;
-        Ok(Self { client, config })
+        let client = build_http_client_for_url(&config.database_url)?;
+        let auth_client = build_auth_client(&config.auth_source, &client)?;
+        let token_manager =
+            FirebaseTokenManager::new(config.auth_source.clone(), auth_client, clock);
+        Ok(Self {
+            client,
+            config,
+            token_manager,
+        })
     }
 
     /// Returns a reference to the publisher's [`FirebaseRtdbConfig`].
@@ -377,57 +452,38 @@ impl FirebaseRtdbPublisher {
         &self.config
     }
 
-    fn build_request(
-        &self,
-        method: reqwest::Method,
-        subtree: RtdbSubtree,
-    ) -> Result<reqwest::RequestBuilder, SinkError> {
-        let url = self.config.subtree_url(subtree)?;
-        Ok(self.build_url_request(method, url))
+    async fn execute_with_auth<F>(&self, build: F) -> Result<reqwest::Response, SinkError>
+    where
+        F: Fn() -> reqwest::RequestBuilder,
+    {
+        let token = self.token_manager.resolve_auth_token().await?;
+        let response = send_with_token(build(), token.as_ref()).await?;
+        if response.status() != reqwest::StatusCode::UNAUTHORIZED
+            || !self.token_manager.is_refreshable()
+        {
+            return Ok(response);
+        }
+        let refreshed = self.token_manager.force_refresh_auth_token().await?;
+        send_with_token(build(), refreshed.as_ref()).await
     }
 
-    fn build_url_request(&self, method: reqwest::Method, url: String) -> reqwest::RequestBuilder {
-        let request = self.client.request(method, url);
-        match &self.config.auth_token {
-            Some(token) if is_bearer_token(token) => request.bearer_auth(token),
-            Some(token) => request.query(&[("auth", token)]),
-            None => request,
-        }
+    async fn send_unit_request<F>(&self, build: F) -> Result<(), SinkError>
+    where
+        F: Fn() -> reqwest::RequestBuilder,
+    {
+        let response = self.execute_with_auth(build).await?;
+        let _ = ensure_success(response).await?;
+        Ok(())
     }
 
-    async fn send_request(&self, request: reqwest::RequestBuilder) -> Result<(), SinkError> {
-        let response = request
-            .send()
-            .await
-            .map_err(|err| SinkError::Http(err.without_url()))?;
-        let status = response.status();
-        if status.is_success() {
-            return Ok(());
-        }
-        let body = collapse_whitespace(&response.text().await.unwrap_or_default());
-        Err(SinkError::HttpStatus {
-            status: status.as_u16(),
-            body,
-        })
-    }
-
-    async fn send_json_response<T: serde::de::DeserializeOwned>(
-        &self,
-        request: reqwest::RequestBuilder,
-    ) -> Result<T, SinkError> {
-        let response = request
-            .send()
-            .await
-            .map_err(|err| SinkError::Http(err.without_url()))?;
-        let status = response.status();
-        if !status.is_success() {
-            let body = collapse_whitespace(&response.text().await.unwrap_or_default());
-            return Err(SinkError::HttpStatus {
-                status: status.as_u16(),
-                body,
-            });
-        }
-        response
+    async fn send_json_request<T, F>(&self, build: F) -> Result<T, SinkError>
+    where
+        T: serde::de::DeserializeOwned,
+        F: Fn() -> reqwest::RequestBuilder,
+    {
+        let response = self.execute_with_auth(build).await?;
+        let ok_response = ensure_success(response).await?;
+        ok_response
             .json::<T>()
             .await
             .map_err(|err| SinkError::Http(err.without_url()))
@@ -436,10 +492,8 @@ impl FirebaseRtdbPublisher {
     /// Uploads or replaces a cup season configuration at `/cups/<cupId>/config.json`.
     pub async fn put_cup_config(&self, config: &CupConfig) -> Result<(), SinkError> {
         let url = build_cup_config_url(&self.config.database_url, &config.cup_id)?;
-        let request = self
-            .build_url_request(reqwest::Method::PUT, url)
-            .json(config);
-        self.send_request(request).await
+        self.send_unit_request(|| self.client.put(&url).json(config))
+            .await
     }
 
     /// Uploads or replaces a finalized race result at `/cups/<cupId>/races/<raceSlug>.json`.
@@ -450,17 +504,14 @@ impl FirebaseRtdbPublisher {
         result: &EventResult,
     ) -> Result<(), SinkError> {
         let url = build_cup_race_url(&self.config.database_url, cup_id, race_slug)?;
-        let request = self
-            .build_url_request(reqwest::Method::PUT, url)
-            .json(result);
-        self.send_request(request).await
+        self.send_unit_request(|| self.client.put(&url).json(result))
+            .await
     }
 
     /// Fetches `/cups.json`, returning an empty map when RTDB stores `null`.
     pub async fn fetch_cups_snapshot(&self) -> Result<BTreeMap<String, RtdbCupRecord>, SinkError> {
         let url = build_cups_root_url(&self.config.database_url)?;
-        let request = self.build_url_request(reqwest::Method::GET, url);
-        let raw: serde_json::Value = self.send_json_response(request).await?;
+        let raw: serde_json::Value = self.send_json_request(|| self.client.get(&url)).await?;
         if raw.is_null() {
             return Ok(BTreeMap::new());
         }
@@ -474,16 +525,21 @@ impl FirebaseRtdbPublisher {
         subtree: RtdbSubtree,
         payload: &serde_json::Value,
     ) -> Result<(), SinkError> {
-        let request = self
-            .build_request(reqwest::Method::PATCH, subtree)?
-            .json(payload);
-        self.send_request(request).await
+        let url = self.config.subtree_url(subtree)?;
+        self.send_unit_request(|| self.client.patch(&url).json(payload))
+            .await
     }
 
     /// Sends a single `DELETE` request to `<database_url><subtree.path_suffix()>`.
     pub async fn delete_subtree(&self, subtree: RtdbSubtree) -> Result<(), SinkError> {
-        let request = self.build_request(reqwest::Method::DELETE, subtree)?;
-        self.send_request(request).await
+        let url = self.config.subtree_url(subtree)?;
+        self.send_unit_request(|| self.client.delete(&url)).await
+    }
+
+    /// Sends a `DELETE` request to `/live.json` to clear the live broadcast subtree.
+    pub async fn delete_live_root(&self) -> Result<(), SinkError> {
+        let url = build_rtdb_path_url(&self.config.database_url, "/live.json")?;
+        self.send_unit_request(|| self.client.delete(&url)).await
     }
 
     /// Dispatches an [`RtdbPatch`] as `DELETE` when `patch.payload` is JSON `null`, or `PATCH`

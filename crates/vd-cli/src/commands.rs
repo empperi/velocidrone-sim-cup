@@ -17,15 +17,18 @@ use vd_protocol::{
 };
 use vd_types::time::{Clock, SystemClock};
 
+use crate::auth_commands::run_auth_command;
 use crate::cli::{
     CaptureArgs, Cli, Commands, InspectArgs, ReplayArgs, ResumeArgs, RunArgs, default_capture_path,
     format_notification,
 };
 use crate::config::{
-    load_or_default_cli_config, merge_replay_config, merge_resume_config, merge_run_config,
-    read_firebase_auth_env,
+    load_firebase_auth_source, load_or_default_cli_config, merge_replay_config,
+    merge_resume_config, merge_run_config, resolve_firebase_url_from_auth_store,
+    select_effective_firebase_url,
 };
 use crate::cup_commands::run_cup_command;
+use crate::live_commands::run_live_command;
 use crate::session::{
     SessionChannels, SessionSnapshot, run_live_session, run_replay_session, run_resume_session,
     session_channel_pair,
@@ -52,14 +55,38 @@ pub async fn run_command(command: Commands) -> anyhow::Result<()> {
             init_console_tracing();
             run_cup_command(args).await
         }
+        Commands::Auth(args) => {
+            init_console_tracing();
+            run_auth_command(args).await
+        }
+        Commands::Live(args) => {
+            init_console_tracing();
+            run_live_command(args).await
+        }
     }
 }
 
 /// Runs a live `vd-cli run` tournament event session until `Ctrl+C` or `[Q]`.
 pub async fn run_live(args: RunArgs) -> anyhow::Result<()> {
     let base = load_or_default_cli_config(args.config.as_deref())?;
+    let cli_auth_file = args.auth_file.clone();
+    let toml_auth_file = base.sinks.firebase_auth_file.clone();
     let mut options = merge_run_config(base, &args)?;
-    options.firebase_auth_token = read_firebase_auth_env(&options.firebase_auth_env);
+    options.firebase_url = resolve_session_firebase_url(
+        options.firebase_url,
+        args.no_firebase,
+        true,
+        cli_auth_file.as_deref(),
+        toml_auth_file.as_deref(),
+    )
+    .await?;
+    options.firebase_auth_source = resolve_session_auth_source(
+        options.firebase_url.as_deref(),
+        &options.firebase_auth_env,
+        options.firebase_api_key.as_deref(),
+        cli_auth_file.as_deref(),
+        toml_auth_file.as_deref(),
+    )?;
     let headless = options.headless;
     init_session_tracing(headless);
     let local_ws_addr = options.local_ws_addr;
@@ -76,8 +103,30 @@ pub async fn run_live(args: RunArgs) -> anyhow::Result<()> {
 /// Replays a `.jsonl` capture file through the tournament engine and local live server.
 pub async fn run_replay(args: ReplayArgs) -> anyhow::Result<()> {
     let base = load_or_default_cli_config(args.config.as_deref())?;
+    let cli_auth_file = args.auth_file.clone();
+    let toml_auth_file = base.sinks.firebase_auth_file.clone();
     let mut options = merge_replay_config(base, &args)?;
-    options.firebase_auth_token = read_firebase_auth_env(&options.firebase_auth_env);
+    let firebase_url = resolve_session_firebase_url(
+        options.firebase_url,
+        false,
+        args.firebase,
+        cli_auth_file.as_deref(),
+        toml_auth_file.as_deref(),
+    )
+    .await?;
+    if args.firebase && firebase_url.is_none() {
+        anyhow::bail!(
+            "missing Firebase RTDB URL for --firebase: run 'vd-cli auth login --hosting-url <URL>' or pass --firebase-url <URL>"
+        );
+    }
+    options.firebase_url = firebase_url;
+    options.firebase_auth_source = resolve_session_auth_source(
+        options.firebase_url.as_deref(),
+        &options.firebase_auth_env,
+        options.firebase_api_key.as_deref(),
+        cli_auth_file.as_deref(),
+        toml_auth_file.as_deref(),
+    )?;
     let headless = options.headless;
     init_session_tracing(headless);
     let wait_on_eof = !headless;
@@ -95,8 +144,24 @@ pub async fn run_replay(args: ReplayArgs) -> anyhow::Result<()> {
 /// Restores an interrupted event from a checkpoint file and resumes live telemetry orchestration.
 pub async fn run_resume(args: ResumeArgs) -> anyhow::Result<()> {
     let base = load_or_default_cli_config(args.config.as_deref())?;
+    let cli_auth_file = args.auth_file.clone();
+    let toml_auth_file = base.sinks.firebase_auth_file.clone();
     let mut options = merge_resume_config(base, &args)?;
-    options.firebase_auth_token = read_firebase_auth_env(&options.firebase_auth_env);
+    options.firebase_url = resolve_session_firebase_url(
+        options.firebase_url,
+        args.no_firebase,
+        true,
+        cli_auth_file.as_deref(),
+        toml_auth_file.as_deref(),
+    )
+    .await?;
+    options.firebase_auth_source = resolve_session_auth_source(
+        options.firebase_url.as_deref(),
+        &options.firebase_auth_env,
+        options.firebase_api_key.as_deref(),
+        cli_auth_file.as_deref(),
+        toml_auth_file.as_deref(),
+    )?;
     let headless = options.headless;
     init_session_tracing(headless);
     let local_ws_addr = options.local_ws_addr;
@@ -108,6 +173,47 @@ pub async fn run_resume(args: ResumeArgs) -> anyhow::Result<()> {
     .await?;
     print_session_summary(&state);
     Ok(())
+}
+
+async fn resolve_session_firebase_url(
+    current_url: Option<String>,
+    disable_firebase: bool,
+    auto_from_stored: bool,
+    cli_auth_file: Option<&Path>,
+    toml_auth_file: Option<&Path>,
+) -> anyhow::Result<Option<String>> {
+    if disable_firebase {
+        return Ok(None);
+    }
+    if current_url.is_some() || !auto_from_stored {
+        return Ok(current_url);
+    }
+    let stored_url = resolve_firebase_url_from_auth_store(cli_auth_file, toml_auth_file).await?;
+    Ok(select_effective_firebase_url(
+        current_url.as_deref(),
+        stored_url.as_deref(),
+        disable_firebase,
+        auto_from_stored,
+    ))
+}
+
+fn resolve_session_auth_source(
+    firebase_url: Option<&str>,
+    auth_env: &str,
+    toml_api_key: Option<&str>,
+    cli_auth_file: Option<&Path>,
+    toml_auth_file: Option<&Path>,
+) -> anyhow::Result<vd_sinks::FirebaseAuthSource> {
+    if firebase_url.is_none() {
+        return Ok(vd_sinks::FirebaseAuthSource::None);
+    }
+    load_firebase_auth_source(
+        firebase_url,
+        auth_env,
+        toml_api_key,
+        cli_auth_file,
+        toml_auth_file,
+    )
 }
 
 /// Runs the interactive `vd-cli capture` session until `Ctrl+C` is pressed.

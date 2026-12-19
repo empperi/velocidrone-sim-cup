@@ -181,10 +181,46 @@ Once Hosting has been initialized (either via the first deployment in Step 4 or 
 
 ---
 
-## Step 6: Operational Note on `vd-cli` Live Publishing Auth
+## Step 6: Set Up Race Director Authentication (`vd-cli`)
 
-> **Important limitation:** `vd-cli` currently authenticates RTDB writes using a static token supplied via the `VD_FIREBASE_AUTH` environment variable.
+`vd-cli` authenticates Realtime Database writes with **Firebase Authentication (Email/Password + Refresh Token)** and automatically refreshes the 1-hour ID token during multi-hour events—proactively **5 minutes before expiry** via the injected clock, plus a single forced-refresh retry if RTDB returns HTTP `401 Unauthorized`.
 
-- Short-lived Google **OAuth2 access tokens** and **Firebase ID tokens** expire after **1 hour**, so a static token pasted at the start of a multi-hour race will stop authenticating writes once it expires unless manually renewed.
-- Legacy Firebase **Database Secrets** are deprecated by Google and should not be used for new production setups.
-- Automatic credential refresh (for example, OAuth2 / Firebase Auth token refresh during live events and long-running `vd-cli` sessions) is out of scope for this deployment setup and is planned as a dedicated follow-up track.
+1. In the Firebase Console, open **Build → Authentication → Sign-in method** and enable **Email/Password**.
+2. Open **Authentication → Users** and manually create one account per Race Director. Leave public self-signup disabled (or optionally tighten `database.rules.json` to an explicit UID allowlist).
+3. On the Race Director machine, sign in once to store a refresh token:
+
+   ```bash
+   vd-cli auth login --hosting-url https://simcup.example.org
+   ```
+
+   - `--hosting-url` automatically discovers and saves both the Firebase Web API key and `databaseUrl` from `/__/firebase/init.json` (older auth files containing `hostingUrl` without `databaseUrl` lazily fetch and cache `databaseUrl` on first use).
+   - Use `--api-key <WEB_API_KEY>` instead of `--hosting-url` when you do not want to auto-discover from `/__/firebase/init.json` (in that case, pass `--firebase-url` on commands).
+   - Pass `--password-env <ENV>` for non-interactive setups (otherwise `vd-cli` reads the password with masked terminal input).
+   - Credentials are saved atomically in the OS user config directory: `%APPDATA%\vd-cli\firebase-auth.json` on Windows, or `$XDG_CONFIG_HOME/vd-cli/firebase-auth.json` (falling back to `$HOME/.config/vd-cli/firebase-auth.json`) on Unix with `0o600` permissions.
+
+4. Check or clear the stored session at any time:
+
+   ```bash
+   vd-cli auth status
+   vd-cli auth logout
+   ```
+
+5. Run live events and cup commands with zero Firebase URL flags—no manual token pasting or mid-event renewal is required:
+
+   ```bash
+   vd-cli run --event-id 01-opener --cup-id 2026-cup
+   vd-cli cup list
+   ```
+
+   - Pass `--firebase-url "<rtdb-url>"` as an explicit override (for example, to target the local emulator or a secondary database).
+   - Pass `--no-firebase` on `run` or `resume` to opt out of Firebase and run local-only tests while logged in.
+   - `replay` stays local-only by default; pass `--firebase` to opt into streaming to Firebase.
+   - Auth resolution precedence is `VD_FIREBASE_AUTH` → `VD_FIREBASE_REFRESH_TOKEN` + `VD_FIREBASE_API_KEY` → stored credentials file. A loopback safety guard skips auto-loading the default production credentials file when targeting `127.0.0.1`, `localhost`, or `[::1]` (unless `--auth-file` is passed explicitly).
+
+6. After rehearsals or cancelled events, clear `/live` so spectators see the **Offline** state:
+
+   ```bash
+   vd-cli live clear
+   ```
+
+7. Local Firebase RTDB Emulator runs continue to use `VD_FIREBASE_AUTH=owner`.

@@ -2,13 +2,18 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::Context;
 use vd_sinks::{FirebaseRtdbConfig, FirebaseRtdbPublisher, RtdbCupRecord, validate_rtdb_slug};
+use vd_types::time::SystemClock;
 use vd_types::{CupConfig, EventResult};
 
 use crate::cli::{CupArgs, CupCommand};
-use crate::config::{CliConfig, load_or_default_cli_config, read_firebase_auth_env};
+use crate::config::{
+    CliConfig, load_firebase_auth_source, load_or_default_cli_config,
+    resolve_firebase_url_from_auth_store, select_effective_firebase_url,
+};
 
 /// Summary of cups and race results uploaded during `vd-cli cup seed`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -29,10 +34,31 @@ pub fn resolve_cup_firebase_settings(
         .or_else(|| base.sinks.firebase_url.clone())
         .ok_or_else(|| {
             anyhow::anyhow!(
-                "missing Firebase RTDB URL: pass --firebase-url or set [sinks].firebase_url"
+                "missing Firebase RTDB URL: pass --firebase-url <URL>, set [sinks].firebase_url, or run 'vd-cli auth login --hosting-url <URL>'"
             )
         })?;
     Ok((url, base.sinks.firebase_auth_env.clone()))
+}
+
+pub(crate) async fn resolve_publisher_firebase_url(
+    firebase_url_override: Option<&str>,
+    base: &CliConfig,
+    cli_auth_file: Option<&Path>,
+) -> anyhow::Result<String> {
+    let explicit = firebase_url_override.or(base.sinks.firebase_url.as_deref());
+    if let Some(url) = select_effective_firebase_url(explicit, None, false, false) {
+        return Ok(url);
+    }
+    let stored = resolve_firebase_url_from_auth_store(
+        cli_auth_file,
+        base.sinks.firebase_auth_file.as_deref(),
+    )
+    .await?;
+    select_effective_firebase_url(explicit, stored.as_deref(), false, true).ok_or_else(|| {
+        anyhow::anyhow!(
+            "missing Firebase RTDB URL: pass --firebase-url <URL>, set [sinks].firebase_url, or run 'vd-cli auth login --hosting-url <URL>'"
+        )
+    })
 }
 
 /// Parses and validates a `cup-config.json` document.
@@ -125,48 +151,63 @@ fn format_single_cup_line(cup_id: &str, record: &RtdbCupRecord) -> String {
     )
 }
 
+#[derive(Clone, Copy)]
+struct CupTargetArgs<'a> {
+    firebase_url: Option<&'a str>,
+    auth_file: Option<&'a Path>,
+    config_path: Option<&'a Path>,
+}
+
+fn extract_cup_target(command: &CupCommand) -> CupTargetArgs<'_> {
+    match command {
+        CupCommand::UpsertConfig {
+            firebase_url,
+            auth_file,
+            config,
+            ..
+        }
+        | CupCommand::PublishRace {
+            firebase_url,
+            auth_file,
+            config,
+            ..
+        }
+        | CupCommand::Seed {
+            firebase_url,
+            auth_file,
+            config,
+            ..
+        }
+        | CupCommand::List {
+            firebase_url,
+            auth_file,
+            config,
+        } => CupTargetArgs {
+            firebase_url: firebase_url.as_deref(),
+            auth_file: auth_file.as_deref(),
+            config_path: config.as_deref(),
+        },
+    }
+}
+
 /// Executes a `vd-cli cup` subcommand against Firebase RTDB.
 pub async fn run_cup_command(args: CupArgs) -> anyhow::Result<()> {
-    match args.command {
-        CupCommand::UpsertConfig {
-            file,
-            firebase_url,
-            config,
-        } => handle_upsert_config(&file, firebase_url.as_deref(), config.as_deref()).await,
+    let target = extract_cup_target(&args.command);
+    match &args.command {
+        CupCommand::UpsertConfig { file, .. } => handle_upsert_config(file, target).await,
         CupCommand::PublishRace {
             file,
             cup_id,
             race_slug,
-            firebase_url,
-            config,
-        } => {
-            handle_publish_race(
-                &file,
-                &cup_id,
-                race_slug.as_deref(),
-                firebase_url.as_deref(),
-                config.as_deref(),
-            )
-            .await
-        }
-        CupCommand::Seed {
-            cups_dir,
-            firebase_url,
-            config,
-        } => handle_seed(&cups_dir, firebase_url.as_deref(), config.as_deref()).await,
-        CupCommand::List {
-            firebase_url,
-            config,
-        } => handle_list(firebase_url.as_deref(), config.as_deref()).await,
+            ..
+        } => handle_publish_race(file, cup_id, race_slug.as_deref(), target).await,
+        CupCommand::Seed { cups_dir, .. } => handle_seed(cups_dir, target).await,
+        CupCommand::List { .. } => handle_list(target).await,
     }
 }
 
-async fn handle_upsert_config(
-    file: &Path,
-    firebase_url: Option<&str>,
-    config_path: Option<&Path>,
-) -> anyhow::Result<()> {
-    let publisher = build_cup_publisher(firebase_url, config_path)?;
+async fn handle_upsert_config(file: &Path, target: CupTargetArgs<'_>) -> anyhow::Result<()> {
+    let publisher = build_cup_publisher(target).await?;
     let uploaded = run_cup_upsert_config(file, &publisher).await?;
     println!(
         "Upserted cup config `{}` ({})",
@@ -179,21 +220,16 @@ async fn handle_publish_race(
     file: &Path,
     cup_id: &str,
     race_slug: Option<&str>,
-    firebase_url: Option<&str>,
-    config_path: Option<&Path>,
+    target: CupTargetArgs<'_>,
 ) -> anyhow::Result<()> {
-    let publisher = build_cup_publisher(firebase_url, config_path)?;
+    let publisher = build_cup_publisher(target).await?;
     let slug = run_cup_publish_race(file, cup_id, race_slug, &publisher).await?;
     println!("Published race `{slug}` to cup `{cup_id}`");
     Ok(())
 }
 
-async fn handle_seed(
-    cups_dir: &Path,
-    firebase_url: Option<&str>,
-    config_path: Option<&Path>,
-) -> anyhow::Result<()> {
-    let publisher = build_cup_publisher(firebase_url, config_path)?;
+async fn handle_seed(cups_dir: &Path, target: CupTargetArgs<'_>) -> anyhow::Result<()> {
+    let publisher = build_cup_publisher(target).await?;
     let summary = run_cup_seed(cups_dir, &publisher).await?;
     println!(
         "Seeded {} cup(s) and {} race(s) from {}",
@@ -204,22 +240,29 @@ async fn handle_seed(
     Ok(())
 }
 
-async fn handle_list(firebase_url: Option<&str>, config_path: Option<&Path>) -> anyhow::Result<()> {
-    let publisher = build_cup_publisher(firebase_url, config_path)?;
+async fn handle_list(target: CupTargetArgs<'_>) -> anyhow::Result<()> {
+    let publisher = build_cup_publisher(target).await?;
     let formatted = run_cup_list(&publisher).await?;
     println!("{formatted}");
     Ok(())
 }
 
-fn build_cup_publisher(
-    firebase_url_override: Option<&str>,
-    config_path: Option<&Path>,
-) -> anyhow::Result<FirebaseRtdbPublisher> {
-    let base = load_or_default_cli_config(config_path)?;
-    let (firebase_url, auth_env) = resolve_cup_firebase_settings(firebase_url_override, &base)?;
-    let auth_token = read_firebase_auth_env(&auth_env);
-    let rtdb_config = FirebaseRtdbConfig::new(firebase_url, auth_token)?;
-    Ok(FirebaseRtdbPublisher::new(rtdb_config)?)
+async fn build_cup_publisher(target: CupTargetArgs<'_>) -> anyhow::Result<FirebaseRtdbPublisher> {
+    let base = load_or_default_cli_config(target.config_path)?;
+    let firebase_url =
+        resolve_publisher_firebase_url(target.firebase_url, &base, target.auth_file).await?;
+    let auth_source = load_firebase_auth_source(
+        Some(&firebase_url),
+        &base.sinks.firebase_auth_env,
+        base.sinks.firebase_api_key.as_deref(),
+        target.auth_file,
+        base.sinks.firebase_auth_file.as_deref(),
+    )?;
+    let rtdb_config = FirebaseRtdbConfig::with_auth_source(firebase_url, auth_source)?;
+    Ok(FirebaseRtdbPublisher::with_clock(
+        rtdb_config,
+        Arc::new(SystemClock),
+    )?)
 }
 
 /// Reads and uploads a `cup-config.json` file to `/cups/<cupId>/config.json`.

@@ -1,7 +1,7 @@
 # Track: Production vd-cli Firebase Auth, Auto-Refresh & Live Clear
 
 - **Track ID:** `vd_cli_firebase_auth_20261219`
-- **Status:** New (Awaiting Approval)
+- **Status:** Completed
 
 ## Track Documents
 - [Specification (`spec.md`)](./spec.md)

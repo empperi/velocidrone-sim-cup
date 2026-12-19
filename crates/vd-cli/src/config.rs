@@ -1,15 +1,31 @@
 //! TOML configuration schema, pure defaults, and CLI flag merging for `vd-cli`.
 
+use std::fmt;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
+use url::{Host, Url};
 use vd_protocol::ReplaySpeed;
+use vd_sinks::{
+    CachedIdToken, DEFAULT_SECURE_TOKEN_BASE, DEFAULT_TOKEN_REFRESH_MARGIN, FirebaseAuthSource,
+    FirebaseRefreshAuthConfig, StoredFirebaseAuth, default_auth_store_path_from_env,
+    load_stored_auth, resolve_stored_database_url,
+};
 use vd_types::{EventConfig, FinalsConfig};
 
 use crate::cli::{ReplayArgs, ResumeArgs, RunArgs};
+
+/// Environment variable name carrying a Firebase Auth refresh token.
+pub const FIREBASE_REFRESH_TOKEN_ENV: &str = "VD_FIREBASE_REFRESH_TOKEN";
+
+/// Environment variable name carrying a Firebase Web API key.
+pub const FIREBASE_API_KEY_ENV: &str = "VD_FIREBASE_API_KEY";
+
+/// Environment variable name overriding the persisted Firebase Auth credential file path.
+pub const FIREBASE_AUTH_FILE_ENV: &str = "VD_FIREBASE_AUTH_FILE";
 
 /// Top-level `vd-cli.toml` configuration document.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -93,6 +109,10 @@ pub struct SinksSection {
     pub firebase_url: Option<String>,
     /// Environment variable name carrying the Firebase RTDB auth secret (default `"VD_FIREBASE_AUTH"`).
     pub firebase_auth_env: String,
+    /// Optional Firebase Web API key used with refresh-token authentication.
+    pub firebase_api_key: Option<String>,
+    /// Optional override path for the persisted Firebase Auth credential store JSON file.
+    pub firebase_auth_file: Option<PathBuf>,
     /// Optional cup season slug (`/cups/<cupId>`) for auto-publishing finalized race results.
     pub cup_id: Option<String>,
 }
@@ -105,6 +125,8 @@ impl Default for SinksSection {
             export_path: None,
             firebase_url: None,
             firebase_auth_env: "VD_FIREBASE_AUTH".to_owned(),
+            firebase_api_key: None,
+            firebase_auth_file: None,
             cup_id: None,
         }
     }
@@ -131,10 +153,14 @@ pub struct ResolvedRunOptions {
     pub local_ws_addr: SocketAddr,
     /// Optional Firebase RTDB base URL.
     pub firebase_url: Option<String>,
-    /// Environment variable name used to look up the Firebase auth token.
+    /// Environment variable name used to look up the static Firebase auth token.
     pub firebase_auth_env: String,
-    /// Optional Firebase auth token (populated outside pure merge logic).
-    pub firebase_auth_token: Option<String>,
+    /// Optional Firebase Web API key from `[sinks].firebase_api_key`.
+    pub firebase_api_key: Option<String>,
+    /// Optional explicit Firebase Auth credential file path override.
+    pub firebase_auth_file: Option<PathBuf>,
+    /// Resolved Firebase Auth source (populated outside pure merge logic).
+    pub firebase_auth_source: FirebaseAuthSource,
     /// Optional cup season slug (`/cups/<cupId>`) for auto-publishing finalized race results.
     pub cup_id: Option<String>,
     /// Whether to disable the interactive TUI.
@@ -158,10 +184,14 @@ pub struct ResolvedReplayOptions {
     pub local_ws_addr: SocketAddr,
     /// Optional Firebase RTDB base URL.
     pub firebase_url: Option<String>,
-    /// Environment variable name used to look up the Firebase auth token.
+    /// Environment variable name used to look up the static Firebase auth token.
     pub firebase_auth_env: String,
-    /// Optional Firebase auth token (populated outside pure merge logic).
-    pub firebase_auth_token: Option<String>,
+    /// Optional Firebase Web API key from `[sinks].firebase_api_key`.
+    pub firebase_api_key: Option<String>,
+    /// Optional explicit Firebase Auth credential file path override.
+    pub firebase_auth_file: Option<PathBuf>,
+    /// Resolved Firebase Auth source (populated outside pure merge logic).
+    pub firebase_auth_source: FirebaseAuthSource,
     /// Optional cup season slug (`/cups/<cupId>`) for auto-publishing finalized race results.
     pub cup_id: Option<String>,
     /// Whether to disable the interactive TUI.
@@ -187,14 +217,58 @@ pub struct ResolvedResumeOptions {
     pub local_ws_addr: SocketAddr,
     /// Optional Firebase RTDB base URL.
     pub firebase_url: Option<String>,
-    /// Environment variable name used to look up the Firebase auth token.
+    /// Environment variable name used to look up the static Firebase auth token.
     pub firebase_auth_env: String,
-    /// Optional Firebase auth token (populated outside pure merge logic).
-    pub firebase_auth_token: Option<String>,
+    /// Optional Firebase Web API key from `[sinks].firebase_api_key`.
+    pub firebase_api_key: Option<String>,
+    /// Optional explicit Firebase Auth credential file path override.
+    pub firebase_auth_file: Option<PathBuf>,
+    /// Resolved Firebase Auth source (populated outside pure merge logic).
+    pub firebase_auth_source: FirebaseAuthSource,
     /// Optional cup season slug (`/cups/<cupId>`) for auto-publishing finalized race results.
     pub cup_id: Option<String>,
     /// Whether to disable the interactive TUI.
     pub headless: bool,
+}
+
+/// Pure inputs for [`resolve_firebase_auth_source`] precedence resolution.
+#[derive(Clone, Default)]
+pub struct AuthResolutionInputs {
+    /// Target Firebase RTDB URL, if configured.
+    pub firebase_url: Option<String>,
+    /// Whether `--auth-file` was explicitly passed on the CLI.
+    pub explicit_cli_auth_file: bool,
+    /// Static token from `VD_FIREBASE_AUTH` (or configured `firebase_auth_env`).
+    pub static_token: Option<String>,
+    /// Refresh token from `VD_FIREBASE_REFRESH_TOKEN`.
+    pub refresh_token: Option<String>,
+    /// Firebase Web API key from `VD_FIREBASE_API_KEY` or `[sinks].firebase_api_key`.
+    pub api_key: Option<String>,
+    /// Loaded stored credential file contents, if present.
+    pub stored_auth: Option<StoredFirebaseAuth>,
+    /// Credential file path associated with `stored_auth` for persisting rotated tokens.
+    pub auth_file_path: Option<PathBuf>,
+}
+
+impl fmt::Debug for AuthResolutionInputs {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AuthResolutionInputs")
+            .field("firebase_url", &self.firebase_url)
+            .field("explicit_cli_auth_file", &self.explicit_cli_auth_file)
+            .field(
+                "static_token",
+                &self.static_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .field("stored_auth", &self.stored_auth)
+            .field("auth_file_path", &self.auth_file_path)
+            .finish()
+    }
 }
 
 /// Parses a TOML string into a [`CliConfig`], applying defaults for omitted keys.
@@ -257,6 +331,221 @@ pub fn read_firebase_auth_env(env_name: &str) -> Option<String> {
         .filter(|val| !val.is_empty())
 }
 
+/// Returns `true` when `raw` parses as an HTTP/HTTPS URL targeting a loopback host
+/// (`localhost`, `127.0.0.1`/IPv4 loopback, or `[::1]`/IPv6 loopback).
+pub fn is_loopback_firebase_url(raw: &str) -> bool {
+    let Ok(parsed) = Url::parse(raw) else {
+        return false;
+    };
+    match parsed.host() {
+        Some(Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
+/// Resolves the credential store path with precedence:
+/// `--auth-file` > `VD_FIREBASE_AUTH_FILE` > `[sinks].firebase_auth_file` > OS default path.
+pub fn resolve_auth_file_path(
+    cli_auth_file: Option<&Path>,
+    env_auth_file: Option<&str>,
+    toml_auth_file: Option<&Path>,
+    default_path: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(path) = cli_auth_file {
+        return Some(path.to_path_buf());
+    }
+    if let Some(path) = non_empty_trimmed(env_auth_file) {
+        return Some(PathBuf::from(path));
+    }
+    if let Some(path) = toml_auth_file {
+        return Some(path.to_path_buf());
+    }
+    default_path
+}
+
+/// Computes the OS-appropriate default credential store path from process environment variables.
+pub fn default_auth_store_path() -> Option<PathBuf> {
+    let appdata = read_firebase_auth_env("APPDATA");
+    let xdg_config_home = read_firebase_auth_env("XDG_CONFIG_HOME");
+    let home = read_firebase_auth_env("HOME");
+    default_auth_store_path_from_env(
+        appdata.as_deref(),
+        xdg_config_home.as_deref(),
+        home.as_deref(),
+    )
+}
+
+/// Purely resolves the active [`FirebaseAuthSource`] from [`AuthResolutionInputs`].
+///
+/// Precedence:
+/// 1. Non-empty `static_token` (`VD_FIREBASE_AUTH` or `firebase_auth_env`)
+/// 2. Non-empty `refresh_token` + `api_key` (`VD_FIREBASE_REFRESH_TOKEN` + `VD_FIREBASE_API_KEY` or TOML)
+/// 3. Loaded `stored_auth` (skipped for loopback URLs unless `explicit_cli_auth_file` is `true`)
+/// 4. [`FirebaseAuthSource::None`]
+pub fn resolve_firebase_auth_source(inputs: &AuthResolutionInputs) -> FirebaseAuthSource {
+    if let Some(token) = non_empty_trimmed(inputs.static_token.as_deref()) {
+        return FirebaseAuthSource::StaticToken(token.to_owned());
+    }
+    if let Some(refresh_cfg) = build_env_refresh_config(inputs) {
+        return FirebaseAuthSource::RefreshToken(refresh_cfg);
+    }
+    if let Some(stored_cfg) = build_stored_refresh_config(inputs) {
+        return FirebaseAuthSource::RefreshToken(stored_cfg);
+    }
+    FirebaseAuthSource::None
+}
+
+/// Loads environment variables and optional stored credentials to resolve a [`FirebaseAuthSource`].
+pub fn load_firebase_auth_source(
+    firebase_url: Option<&str>,
+    auth_env: &str,
+    toml_api_key: Option<&str>,
+    cli_auth_file: Option<&Path>,
+    toml_auth_file: Option<&Path>,
+) -> anyhow::Result<FirebaseAuthSource> {
+    let static_token = read_firebase_auth_env(auth_env);
+    let refresh_token = read_firebase_auth_env(FIREBASE_REFRESH_TOKEN_ENV);
+    let api_key =
+        read_firebase_auth_env(FIREBASE_API_KEY_ENV).or_else(|| non_empty_owned(toml_api_key));
+    let env_auth_file = read_firebase_auth_env(FIREBASE_AUTH_FILE_ENV);
+    let auth_file_path = resolve_auth_file_path(
+        cli_auth_file,
+        env_auth_file.as_deref(),
+        toml_auth_file,
+        default_auth_store_path(),
+    );
+    let explicit_cli_auth_file = cli_auth_file.is_some();
+    let needs_stored = static_token.is_none()
+        && !(refresh_token.is_some() && api_key.is_some())
+        && should_read_stored_auth(firebase_url, explicit_cli_auth_file);
+    let stored_auth = load_optional_stored_auth(needs_stored, auth_file_path.as_deref())?;
+
+    Ok(resolve_firebase_auth_source(&AuthResolutionInputs {
+        firebase_url: firebase_url.map(str::to_owned),
+        explicit_cli_auth_file,
+        static_token,
+        refresh_token,
+        api_key,
+        stored_auth,
+        auth_file_path,
+    }))
+}
+
+fn should_read_stored_auth(firebase_url: Option<&str>, explicit_cli_auth_file: bool) -> bool {
+    explicit_cli_auth_file || !firebase_url.is_some_and(is_loopback_firebase_url)
+}
+
+fn load_optional_stored_auth(
+    should_load: bool,
+    auth_file_path: Option<&Path>,
+) -> anyhow::Result<Option<StoredFirebaseAuth>> {
+    let Some(path) = auth_file_path.filter(|_| should_load) else {
+        return Ok(None);
+    };
+    load_stored_auth(path)
+        .with_context(|| format!("failed to load Firebase auth file {}", path.display()))
+}
+
+fn build_env_refresh_config(inputs: &AuthResolutionInputs) -> Option<FirebaseRefreshAuthConfig> {
+    let refresh_token = non_empty_trimmed(inputs.refresh_token.as_deref())?;
+    let api_key = non_empty_trimmed(inputs.api_key.as_deref())?;
+    Some(FirebaseRefreshAuthConfig {
+        api_key: api_key.to_owned(),
+        refresh_token: refresh_token.to_owned(),
+        email: None,
+        cached_id_token: None,
+        secure_token_base_url: DEFAULT_SECURE_TOKEN_BASE.to_owned(),
+        persist_path: None,
+        refresh_margin: DEFAULT_TOKEN_REFRESH_MARGIN,
+    })
+}
+
+fn build_stored_refresh_config(inputs: &AuthResolutionInputs) -> Option<FirebaseRefreshAuthConfig> {
+    if !should_read_stored_auth(
+        inputs.firebase_url.as_deref(),
+        inputs.explicit_cli_auth_file,
+    ) {
+        return None;
+    }
+    let stored = inputs.stored_auth.as_ref()?;
+    let cached_id_token = build_cached_id_token(stored);
+    Some(FirebaseRefreshAuthConfig {
+        api_key: stored.api_key.clone(),
+        refresh_token: stored.refresh_token.clone(),
+        email: non_empty_owned(Some(stored.email.as_str())),
+        cached_id_token,
+        secure_token_base_url: DEFAULT_SECURE_TOKEN_BASE.to_owned(),
+        persist_path: inputs.auth_file_path.clone(),
+        refresh_margin: DEFAULT_TOKEN_REFRESH_MARGIN,
+    })
+}
+
+fn build_cached_id_token(stored: &StoredFirebaseAuth) -> Option<CachedIdToken> {
+    let id_token = non_empty_trimmed(stored.id_token.as_deref())?;
+    let expires_at = stored.expires_at_micros?;
+    Some(CachedIdToken {
+        id_token: id_token.to_owned(),
+        expires_at,
+    })
+}
+
+fn non_empty_trimmed(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim).filter(|text| !text.is_empty())
+}
+
+fn non_empty_owned(raw: Option<&str>) -> Option<String> {
+    non_empty_trimmed(raw).map(str::to_owned)
+}
+
+/// Selects the effective Firebase RTDB URL from explicit config, stored auth discovery, and mode flags.
+pub fn select_effective_firebase_url(
+    explicit_url: Option<&str>,
+    stored_database_url: Option<&str>,
+    disable_firebase: bool,
+    auto_from_stored: bool,
+) -> Option<String> {
+    if disable_firebase {
+        return None;
+    }
+    if let Some(url) = non_empty_owned(explicit_url) {
+        return Some(url);
+    }
+    if auto_from_stored {
+        return non_empty_owned(stored_database_url);
+    }
+    None
+}
+
+/// Resolves a Firebase RTDB URL from stored auth credentials, lazily discovering it from
+/// `hosting_url` when `database_url` is not yet persisted.
+pub async fn resolve_firebase_url_from_auth_store(
+    cli_auth_file: Option<&Path>,
+    toml_auth_file: Option<&Path>,
+) -> anyhow::Result<Option<String>> {
+    let env_auth_file = read_firebase_auth_env(FIREBASE_AUTH_FILE_ENV);
+    let Some(auth_file_path) = resolve_auth_file_path(
+        cli_auth_file,
+        env_auth_file.as_deref(),
+        toml_auth_file,
+        default_auth_store_path(),
+    ) else {
+        return Ok(None);
+    };
+    let Some(stored) = load_stored_auth(&auth_file_path).with_context(|| {
+        format!(
+            "failed to load Firebase auth file {}",
+            auth_file_path.display()
+        )
+    })?
+    else {
+        return Ok(None);
+    };
+    let discovered = resolve_stored_database_url(&stored, Some(&auth_file_path)).await?;
+    Ok(non_empty_owned(discovered.as_deref()))
+}
+
 /// Merges [`RunArgs`] CLI overrides onto a base [`CliConfig`] purely without reading env vars.
 pub fn merge_run_config(base: CliConfig, args: &RunArgs) -> anyhow::Result<ResolvedRunOptions> {
     let event = apply_event_overrides(
@@ -282,9 +571,18 @@ pub fn merge_run_config(base: CliConfig, args: &RunArgs) -> anyhow::Result<Resol
             .unwrap_or(base.sinks.checkpoint_path),
         export_path: args.export.clone().or(base.sinks.export_path),
         local_ws_addr,
-        firebase_url: args.firebase_url.clone().or(base.sinks.firebase_url),
+        firebase_url: select_effective_firebase_url(
+            args.firebase_url
+                .as_deref()
+                .or(base.sinks.firebase_url.as_deref()),
+            None,
+            args.no_firebase,
+            false,
+        ),
         firebase_auth_env: base.sinks.firebase_auth_env,
-        firebase_auth_token: None,
+        firebase_api_key: base.sinks.firebase_api_key,
+        firebase_auth_file: args.auth_file.clone().or(base.sinks.firebase_auth_file),
+        firebase_auth_source: FirebaseAuthSource::None,
         cup_id: args.cup_id.clone().or(base.sinks.cup_id),
         headless: args.headless,
     })
@@ -316,7 +614,9 @@ pub fn merge_replay_config(
         local_ws_addr,
         firebase_url: args.firebase_url.clone().or(base.sinks.firebase_url),
         firebase_auth_env: base.sinks.firebase_auth_env,
-        firebase_auth_token: None,
+        firebase_api_key: base.sinks.firebase_api_key,
+        firebase_auth_file: args.auth_file.clone().or(base.sinks.firebase_auth_file),
+        firebase_auth_source: FirebaseAuthSource::None,
         cup_id: args.cup_id.clone().or(base.sinks.cup_id),
         headless: args.headless,
     })
@@ -340,9 +640,18 @@ pub fn merge_resume_config(
         capture_output: args.capture_out.clone(),
         export_path: args.export.clone().or(base.sinks.export_path),
         local_ws_addr,
-        firebase_url: args.firebase_url.clone().or(base.sinks.firebase_url),
+        firebase_url: select_effective_firebase_url(
+            args.firebase_url
+                .as_deref()
+                .or(base.sinks.firebase_url.as_deref()),
+            None,
+            args.no_firebase,
+            false,
+        ),
         firebase_auth_env: base.sinks.firebase_auth_env,
-        firebase_auth_token: None,
+        firebase_api_key: base.sinks.firebase_api_key,
+        firebase_auth_file: args.auth_file.clone().or(base.sinks.firebase_auth_file),
+        firebase_auth_source: FirebaseAuthSource::None,
         cup_id: args.cup_id.clone().or(base.sinks.cup_id),
         headless: args.headless,
     })

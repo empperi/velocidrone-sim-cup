@@ -37,6 +37,10 @@ pub enum Commands {
     Resume(ResumeArgs),
     /// Manage season cup configurations and race results in Firebase RTDB.
     Cup(CupArgs),
+    /// Manage Race Director Firebase Authentication credentials.
+    Auth(AuthArgs),
+    /// Manage ephemeral `/live` telemetry state in Firebase RTDB.
+    Live(LiveArgs),
 }
 
 /// Arguments for the `vd-cli run` subcommand.
@@ -78,6 +82,12 @@ pub struct RunArgs {
     /// Optional Firebase RTDB base URL override.
     #[arg(long = "firebase-url")]
     pub firebase_url: Option<String>,
+    /// Disable Firebase RTDB publishing, overriding config and stored `databaseURL`.
+    #[arg(long = "no-firebase", conflicts_with = "firebase_url")]
+    pub no_firebase: bool,
+    /// Optional override path for the stored Firebase Auth credential JSON file.
+    #[arg(long = "auth-file")]
+    pub auth_file: Option<PathBuf>,
     /// Optional cup season slug (`/cups/<cupId>`) for auto-publishing finalized race results.
     #[arg(long = "cup-id")]
     pub cup_id: Option<String>,
@@ -121,6 +131,12 @@ pub struct ReplayArgs {
     /// Optional Firebase RTDB base URL override.
     #[arg(long = "firebase-url")]
     pub firebase_url: Option<String>,
+    /// Enable Firebase RTDB publishing using the configured or stored `databaseURL`.
+    #[arg(long = "firebase", conflicts_with = "firebase_url")]
+    pub firebase: bool,
+    /// Optional override path for the stored Firebase Auth credential JSON file.
+    #[arg(long = "auth-file")]
+    pub auth_file: Option<PathBuf>,
     /// Optional cup season slug (`/cups/<cupId>`) for auto-publishing finalized race results.
     #[arg(long = "cup-id")]
     pub cup_id: Option<String>,
@@ -158,6 +174,12 @@ pub struct ResumeArgs {
     /// Optional Firebase RTDB base URL override.
     #[arg(long = "firebase-url")]
     pub firebase_url: Option<String>,
+    /// Disable Firebase RTDB publishing, overriding config and stored `databaseURL`.
+    #[arg(long = "no-firebase", conflicts_with = "firebase_url")]
+    pub no_firebase: bool,
+    /// Optional override path for the stored Firebase Auth credential JSON file.
+    #[arg(long = "auth-file")]
+    pub auth_file: Option<PathBuf>,
     /// Optional cup season slug (`/cups/<cupId>`) for auto-publishing finalized race results.
     #[arg(long = "cup-id")]
     pub cup_id: Option<String>,
@@ -184,6 +206,9 @@ pub enum CupCommand {
         /// Optional Firebase RTDB base URL override.
         #[arg(long = "firebase-url")]
         firebase_url: Option<String>,
+        /// Optional override path for the stored Firebase Auth credential JSON file.
+        #[arg(long = "auth-file")]
+        auth_file: Option<PathBuf>,
         /// Optional TOML configuration file path (`vd-cli.toml`).
         #[arg(long)]
         config: Option<PathBuf>,
@@ -201,6 +226,9 @@ pub enum CupCommand {
         /// Optional Firebase RTDB base URL override.
         #[arg(long = "firebase-url")]
         firebase_url: Option<String>,
+        /// Optional override path for the stored Firebase Auth credential JSON file.
+        #[arg(long = "auth-file")]
+        auth_file: Option<PathBuf>,
         /// Optional TOML configuration file path (`vd-cli.toml`).
         #[arg(long)]
         config: Option<PathBuf>,
@@ -212,6 +240,9 @@ pub enum CupCommand {
         /// Optional Firebase RTDB base URL override.
         #[arg(long = "firebase-url")]
         firebase_url: Option<String>,
+        /// Optional override path for the stored Firebase Auth credential JSON file.
+        #[arg(long = "auth-file")]
+        auth_file: Option<PathBuf>,
         /// Optional TOML configuration file path (`vd-cli.toml`).
         #[arg(long)]
         config: Option<PathBuf>,
@@ -221,6 +252,86 @@ pub enum CupCommand {
         /// Optional Firebase RTDB base URL override.
         #[arg(long = "firebase-url")]
         firebase_url: Option<String>,
+        /// Optional override path for the stored Firebase Auth credential JSON file.
+        #[arg(long = "auth-file")]
+        auth_file: Option<PathBuf>,
+        /// Optional TOML configuration file path (`vd-cli.toml`).
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+}
+
+/// Arguments for the `vd-cli auth` subcommand group.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct AuthArgs {
+    /// Firebase authentication operation to execute.
+    #[command(subcommand)]
+    pub command: AuthCommand,
+}
+
+/// Nested subcommands under `vd-cli auth`.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum AuthCommand {
+    /// Sign in with Firebase Auth email/password and persist a refreshable session.
+    Login {
+        /// Firebase Hosting URL used to discover project `apiKey` via `/__/firebase/init.json`.
+        #[arg(long = "hosting-url", conflicts_with = "api_key")]
+        hosting_url: Option<String>,
+        /// Explicit Firebase Web API key; conflicts with `--hosting-url`.
+        #[arg(long = "api-key")]
+        api_key: Option<String>,
+        /// Race Director account email address (prompted interactively when omitted).
+        #[arg(long)]
+        email: Option<String>,
+        /// Environment variable name holding the password (masked prompt when omitted).
+        #[arg(long = "password-env")]
+        password_env: Option<String>,
+        /// Optional override path for the stored credentials JSON file.
+        #[arg(long = "auth-file")]
+        auth_file: Option<PathBuf>,
+        /// Optional TOML configuration file path (`vd-cli.toml`).
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// Display the active Firebase Auth source, account email, and cached token status.
+    Status {
+        /// Optional override path for the stored credentials JSON file.
+        #[arg(long = "auth-file")]
+        auth_file: Option<PathBuf>,
+        /// Optional TOML configuration file path (`vd-cli.toml`).
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// Remove the stored Firebase Auth credential file idempotently.
+    Logout {
+        /// Optional override path for the stored credentials JSON file.
+        #[arg(long = "auth-file")]
+        auth_file: Option<PathBuf>,
+        /// Optional TOML configuration file path (`vd-cli.toml`).
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+}
+
+/// Arguments for the `vd-cli live` subcommand group.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct LiveArgs {
+    /// Live RTDB operation to execute.
+    #[command(subcommand)]
+    pub command: LiveCommand,
+}
+
+/// Nested subcommands under `vd-cli live`.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum LiveCommand {
+    /// Delete the `/live` subtree from Firebase RTDB after a rehearsal or cancelled event.
+    Clear {
+        /// Optional Firebase RTDB base URL override.
+        #[arg(long = "firebase-url")]
+        firebase_url: Option<String>,
+        /// Optional override path for the stored Firebase Auth credential JSON file.
+        #[arg(long = "auth-file")]
+        auth_file: Option<PathBuf>,
         /// Optional TOML configuration file path (`vd-cli.toml`).
         #[arg(long)]
         config: Option<PathBuf>,

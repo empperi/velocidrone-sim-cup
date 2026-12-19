@@ -377,6 +377,7 @@ async fn run_command_cup_resolves_url_from_toml_and_errors_when_missing() -> any
         command: CupCommand::UpsertConfig {
             file: cfg_path.clone(),
             firebase_url: None,
+            auth_file: None,
             config: Some(toml_path),
         },
     }))
@@ -389,6 +390,7 @@ async fn run_command_cup_resolves_url_from_toml_and_errors_when_missing() -> any
     let missing_url_err = run_command(Commands::Cup(CupArgs {
         command: CupCommand::List {
             firebase_url: None,
+            auth_file: None,
             config: Some(dir.path().join("nonexistent.toml")),
         },
     }))
@@ -397,5 +399,28 @@ async fn run_command_cup_resolves_url_from_toml_and_errors_when_missing() -> any
 
     let _ = shutdown_tx.send(true);
     let _ = handle.await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn run_command_cup_list_errors_actionably_without_url_or_auth() -> anyhow::Result<()> {
+    let dir = tempdir()?;
+    let empty_toml = dir.path().join("empty.toml");
+    std::fs::write(&empty_toml, "")?;
+    let missing_auth = dir.path().join("no-auth.json");
+    let actionable_err = run_command(Commands::Cup(CupArgs {
+        command: CupCommand::List {
+            firebase_url: None,
+            auth_file: Some(missing_auth),
+            config: Some(empty_toml),
+        },
+    }))
+    .await
+    .expect_err("empty config with no stored auth should error");
+    assert!(
+        actionable_err
+            .to_string()
+            .contains("vd-cli auth login --hosting-url")
+    );
     Ok(())
 }

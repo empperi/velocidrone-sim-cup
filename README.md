@@ -28,19 +28,20 @@ In Velocidrone on the Race Manager machine (**Options -> Main Settings**):
 ```bash
 vd-cli run --event-id 01-opening-round --title "Round 1" --track "Football Stadium"
 ```
-When `--url` is omitted, `vd-cli` auto-detects your outbound LAN IPv4 address and connects on port `60003`. Pass `--url ws://127.0.0.1:60003/velocidrone` to target localhost or an explicit host.
+When `--url` is omitted, `vd-cli` auto-detects your outbound LAN IPv4 address and connects on port `60003`. Pass `--url ws://127.0.0.1:60003/velocidrone` to target localhost or an explicit host, and add `--no-firebase` if you are already logged in with `vd-cli auth login`.
 
 **Streaming live + auto-publishing results into a Firebase Cup season:**
 ```bash
-# PowerShell: $env:VD_FIREBASE_AUTH = "<token-or-owner>"
-export VD_FIREBASE_AUTH="<token-or-owner>"
+# Sign in once on the Race Director machine (saves databaseUrl from /__/firebase/init.json and auto-refreshes ID tokens)
+vd-cli auth login --hosting-url https://<your-domain>
+
 vd-cli run \
   --event-id 03-night-heat \
   --title "Round 3 - Night Heat" \
   --track "Football Stadium" \
-  --firebase-url "https://<your-project>-default-rtdb.firebaseio.com" \
   --cup-id 2026-demo
 ```
+*(Manage stored credentials with `vd-cli auth status` and `vd-cli auth logout`. Pass `--firebase-url "<rtdb-url>"` to override the saved database URL, or `--no-firebase` on `run`/`resume` for local-only tests while logged in. `replay` stays local-only by default; pass `--firebase` to opt in. For local Firebase RTDB Emulator runs, use `VD_FIREBASE_AUTH=owner`.)*
 Optional defaults can also be placed in an untracked `vd-cli.toml` passed via `--config vd-cli.toml`:
 ```toml
 [event]
@@ -63,14 +64,16 @@ cup_id = "2026-demo"
 - **General:** `[Up/Dn]` / `[PgUp/Dn]` scroll tables, `[Q]` quit cleanly.
 
 ### 5. Recovery, Cup Publishing & Captures
-- **Resume after crash/restart:** `vd-cli resume session_checkpoint.json` (accepts `--firebase-url` and `--cup-id`).
-- **Publish or seed Cup data manually:**
+- **Resume after crash/restart:** `vd-cli resume session_checkpoint.json` (accepts `--cup-id`, `--firebase-url` override, and `--no-firebase`).
+- **Publish or seed Cup data manually** (uses the saved `databaseUrl` automatically; pass `--firebase-url "<rtdb-url>"` to override):
   ```bash
-  vd-cli cup upsert-config data/cups/2026-demo/cup-config.json --firebase-url "<rtdb-url>"
-  vd-cli cup publish-race ./event-result-03-night-heat.json --cup-id 2026-demo --firebase-url "<rtdb-url>"
-  vd-cli cup seed data/cups --firebase-url "<rtdb-url>"
-  vd-cli cup list --firebase-url "<rtdb-url>"
+  vd-cli cup upsert-config data/cups/2026-demo/cup-config.json
+  vd-cli cup publish-race ./event-result-03-night-heat.json --cup-id 2026-demo
+  vd-cli cup seed data/cups
+  vd-cli cup list
   ```
+- **Clear `/live` after a rehearsal or cancelled event:** `vd-cli live clear` *(pass `--firebase-url "<rtdb-url>"` to override)*
+- **Manage Firebase Auth session:** `vd-cli auth status` / `vd-cli auth logout`
 - **Raw capture & protocol inspection:** `vd-cli capture` and `vd-cli inspect <capture.jsonl>`.
 
 ### 6. OBS Broadcast Overlay

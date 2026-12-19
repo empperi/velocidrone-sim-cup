@@ -19,9 +19,9 @@ use vd_protocol::{
     parse_capture_event, resolve_target_url, run_capture_session_with_tap,
 };
 use vd_sinks::{
-    FirebaseRtdbConfig, FirebaseRtdbPublisher, FirebaseSinkUpdate, LocalLiveHub, SinkError,
-    bind_local_live, load_json_checkpoint, run_firebase_publisher, serve_local_live,
-    validate_rtdb_slug, write_event_result, write_json_atomic,
+    FirebaseAuthSource, FirebaseRtdbConfig, FirebaseRtdbPublisher, FirebaseSinkUpdate,
+    LocalLiveHub, SinkError, bind_local_live, load_json_checkpoint, run_firebase_publisher,
+    serve_local_live, validate_rtdb_slug, write_event_result, write_json_atomic,
 };
 use vd_types::time::{Clock, UnixMicros};
 use vd_types::{DirectorAlert, EventConfig, EventPhase, EventResult, VelocidroneEvent};
@@ -543,13 +543,14 @@ async fn setup_replay_sinks(
 ) -> anyhow::Result<ReplaySinksSetup> {
     let cup_target = build_cup_publish_target(
         options.firebase_url.as_deref(),
-        options.firebase_auth_token.clone(),
+        options.firebase_auth_source.clone(),
         options.cup_id.as_deref(),
+        clock.clone(),
     )?;
     let (aux_shutdown_tx, aux_shutdown_rx) = watch::channel(false);
     let (firebase_tx, fb_handle) = spawn_firebase_if_configured(
         options.firebase_url.as_deref(),
-        options.firebase_auth_token.clone(),
+        options.firebase_auth_source.clone(),
         clock,
         aux_shutdown_rx.clone(),
     )?;
@@ -610,7 +611,7 @@ fn build_replay_runner(
     warn_missing_firebase_auth(
         &mut runner,
         options.firebase_url.as_deref(),
-        options.firebase_auth_token.as_deref(),
+        &options.firebase_auth_source,
         &options.firebase_auth_env,
     );
     runner.publish_snapshot();
@@ -620,16 +621,16 @@ fn build_replay_runner(
 fn warn_missing_firebase_auth(
     runner: &mut SessionRunner,
     firebase_url: Option<&str>,
-    auth_token: Option<&str>,
+    auth_source: &FirebaseAuthSource,
     auth_env: &str,
 ) {
-    if firebase_url.is_none() || auth_token.is_some() {
+    if firebase_url.is_none() || auth_source.is_configured() {
         return;
     }
     runner.push_single_alert(DirectorAlert::SinkError {
         sink: "firebase-auth".to_owned(),
         message: format!(
-            "Env var {auth_env} is not set; RTDB writes will return 401 (set {auth_env}=owner for local emulator)"
+            "No Firebase auth configured; run `vd-cli auth login` or set {auth_env} (set {auth_env}=owner for local emulator)"
         ),
     });
 }
@@ -671,7 +672,7 @@ pub async fn run_live_session<C: Clock + Clone + 'static>(
     warn_missing_firebase_auth(
         &mut runner,
         options.firebase_url.as_deref(),
-        options.firebase_auth_token.as_deref(),
+        &options.firebase_auth_source,
         &options.firebase_auth_env,
     );
     runner.publish_snapshot();
@@ -695,8 +696,9 @@ async fn setup_live_sinks(
 ) -> anyhow::Result<(SessionOutputs, SocketAddr, LiveTaskContext)> {
     let cup_target = build_cup_publish_target(
         options.firebase_url.as_deref(),
-        options.firebase_auth_token.clone(),
+        options.firebase_auth_source.clone(),
         options.cup_id.as_deref(),
+        clock.clone(),
     )?;
     let export_path = resolve_export_path(options.export_path.clone(), state);
     let (aux_shutdown_tx, aux_shutdown_rx) = watch::channel(false);
@@ -708,7 +710,7 @@ async fn setup_live_sinks(
     .await?;
     let (firebase_tx, fb_handle) = spawn_firebase_if_configured(
         options.firebase_url.as_deref(),
-        options.firebase_auth_token.clone(),
+        options.firebase_auth_source.clone(),
         clock,
         aux_shutdown_rx.clone(),
     )?;
@@ -807,7 +809,9 @@ fn resume_to_run_options(
         local_ws_addr: options.local_ws_addr,
         firebase_url: options.firebase_url,
         firebase_auth_env: options.firebase_auth_env,
-        firebase_auth_token: options.firebase_auth_token,
+        firebase_api_key: options.firebase_api_key,
+        firebase_auth_file: options.firebase_auth_file,
+        firebase_auth_source: options.firebase_auth_source,
         cup_id: options.cup_id,
         headless: options.headless,
     }
@@ -917,15 +921,16 @@ type FirebaseSpawn = (
 
 fn build_cup_publish_target(
     firebase_url: Option<&str>,
-    auth_token: Option<String>,
+    auth_source: FirebaseAuthSource,
     cup_id: Option<&str>,
+    clock: Arc<dyn Clock>,
 ) -> anyhow::Result<Option<CupPublishTarget>> {
     let (Some(url), Some(cup_id)) = (firebase_url, cup_id) else {
         return Ok(None);
     };
     validate_rtdb_slug(cup_id)?;
-    let config = FirebaseRtdbConfig::new(url, auth_token)?;
-    let publisher = FirebaseRtdbPublisher::new(config)?;
+    let config = FirebaseRtdbConfig::with_auth_source(url, auth_source)?;
+    let publisher = FirebaseRtdbPublisher::with_clock(config, clock)?;
     Ok(Some(CupPublishTarget {
         publisher,
         cup_id: cup_id.to_owned(),
@@ -934,15 +939,15 @@ fn build_cup_publish_target(
 
 fn spawn_firebase_if_configured(
     firebase_url: Option<&str>,
-    auth_token: Option<String>,
+    auth_source: FirebaseAuthSource,
     clock: Arc<dyn Clock>,
     shutdown_rx: watch::Receiver<bool>,
 ) -> anyhow::Result<FirebaseSpawn> {
     let Some(url) = firebase_url else {
         return Ok((None, None));
     };
-    let config = FirebaseRtdbConfig::new(url, auth_token)?;
-    let publisher = FirebaseRtdbPublisher::new(config)?;
+    let config = FirebaseRtdbConfig::with_auth_source(url, auth_source)?;
+    let publisher = FirebaseRtdbPublisher::with_clock(config, clock.clone())?;
     let (tx, rx) = mpsc::channel(FIREBASE_CHANNEL_CAPACITY);
     let handle = tokio::spawn(run_firebase_publisher(publisher, clock, rx, shutdown_rx));
     Ok((Some(tx), Some(handle)))

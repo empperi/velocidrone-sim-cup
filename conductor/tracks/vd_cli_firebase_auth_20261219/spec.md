@@ -144,3 +144,13 @@ Locked-in design choices:
 - Rust 1.100 Clippy cleanliness: use `assert_eq!` / `assert_ne!` instead of `assert!(*.is_empty())` / `assert!(!*.is_empty())`.
 - Separate `tests/` files only; strictly `LF` (`\n`) line endings; zero external network access in unit/integration tests (mock Identity Toolkit, Secure Token, and RTDB via local `axum` servers).
 - Must pass `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, plus Web, Python, and LF checks before closing.
+
+---
+
+## 6. Follow-Up — Automatic RTDB `databaseUrl` Persistence & Zero-Flag Discovery
+After `vd-cli auth login --hosting-url <URL>`, subsequent commands (`run`, `resume`, `cup`, and `live clear`) resolve the RTDB URL automatically with zero Firebase URL flags required:
+- **`StoredFirebaseAuth.database_url`:** Persists `databaseUrl` discovered from `/__/firebase/init.json` alongside `hosting_url` in `firebase-auth.json`.
+- **`resolve_stored_database_url`:** Returns the persisted `database_url` when present; for older auth files containing `hostingUrl` without `databaseUrl`, lazily fetches `/__/firebase/init.json` and caches the discovered `databaseUrl` back to the auth file.
+- **`select_effective_firebase_url`:** Resolves the effective RTDB URL from explicit `--firebase-url` / config override, falling back to `resolve_stored_database_url` while respecting opt-out/opt-in flags.
+- **`run` / `resume` `--no-firebase`:** Explicitly disables Firebase RTDB streaming/publishing for local-only tests while logged in.
+- **`replay` `--firebase`:** Keeps `replay` local-only by default; passing `--firebase` opts into resolving and streaming to Firebase.

@@ -8,12 +8,18 @@ use std::time::Duration;
 use clap::Parser;
 use tempfile::tempdir;
 use vd_cli::{
-    Cli, CliConfig, Commands, CupCommand, EventSection, ReplayArgs, ResolvedReplayOptions,
-    ResolvedResumeOptions, ResolvedRunOptions, ResumeArgs, RunArgs, SinksSection,
-    VelocidroneSection, load_cli_config_file, merge_replay_config, merge_resume_config,
-    merge_run_config, parse_cli_config_toml, resolve_replay_speed, to_event_config,
+    AuthArgs, AuthCommand, AuthResolutionInputs, Cli, CliConfig, Commands, CupCommand,
+    EventSection, LiveArgs, LiveCommand, ReplayArgs, ResolvedReplayOptions, ResolvedResumeOptions,
+    ResolvedRunOptions, ResumeArgs, RunArgs, SinksSection, VelocidroneSection,
+    is_loopback_firebase_url, load_cli_config_file, merge_replay_config, merge_resume_config,
+    merge_run_config, parse_cli_config_toml, resolve_auth_file_path, resolve_firebase_auth_source,
+    resolve_replay_speed, select_effective_firebase_url, to_event_config,
 };
 use vd_protocol::ReplaySpeed;
+use vd_sinks::{
+    DEFAULT_SECURE_TOKEN_BASE, DEFAULT_TOKEN_REFRESH_MARGIN, FirebaseAuthSource, StoredFirebaseAuth,
+};
+use vd_types::time::UnixMicros;
 use vd_types::{EventConfig, FinalsConfig};
 
 #[test]
@@ -40,6 +46,8 @@ fn parse_cli_config_toml_empty_uses_all_defaults() {
             export_path: None,
             firebase_url: None,
             firebase_auth_env: "VD_FIREBASE_AUTH".to_owned(),
+            firebase_api_key: None,
+            firebase_auth_file: None,
             cup_id: None,
         },
     };
@@ -89,6 +97,8 @@ checkpoint_path = "state/cp.json"
 export_path = "exports/round1.json"
 firebase_url = "https://cup.firebaseio.com"
 firebase_auth_env = "CUSTOM_FB_AUTH"
+firebase_api_key = "test-api-key"
+firebase_auth_file = "secrets/firebase-auth.json"
 cup_id = "winter-2026"
 "#;
     let cfg = parse_cli_config_toml(raw).expect("full TOML should parse");
@@ -98,6 +108,11 @@ cup_id = "winter-2026"
     );
     assert_eq!(cfg.sinks.local_ws_addr, "0.0.0.0:9100");
     assert_eq!(cfg.sinks.firebase_auth_env, "CUSTOM_FB_AUTH");
+    assert_eq!(cfg.sinks.firebase_api_key.as_deref(), Some("test-api-key"));
+    assert_eq!(
+        cfg.sinks.firebase_auth_file.as_deref(),
+        Some(PathBuf::from("secrets/firebase-auth.json").as_path())
+    );
     assert_eq!(cfg.sinks.cup_id.as_deref(), Some("winter-2026"));
     assert_eq!(
         to_event_config(&cfg.event),
@@ -158,6 +173,8 @@ fn merge_run_config_applies_cli_overrides_over_toml() {
         export: Some(PathBuf::from("out/result.json")),
         local_ws: Some("127.0.0.1:9555".to_owned()),
         firebase_url: Some("https://cli.firebaseio.com".to_owned()),
+        no_firebase: false,
+        auth_file: Some(PathBuf::from("cli-auth.json")),
         cup_id: Some("cli-cup".to_owned()),
         headless: true,
     };
@@ -177,7 +194,9 @@ fn merge_run_config_applies_cli_overrides_over_toml() {
         local_ws_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9555),
         firebase_url: Some("https://cli.firebaseio.com".to_owned()),
         firebase_auth_env: "MY_FB_SECRET".to_owned(),
-        firebase_auth_token: None,
+        firebase_api_key: None,
+        firebase_auth_file: Some(PathBuf::from("cli-auth.json")),
+        firebase_auth_source: FirebaseAuthSource::None,
         cup_id: Some("cli-cup".to_owned()),
         headless: true,
     };
@@ -200,6 +219,8 @@ fn merge_run_config_url_override_and_invalid_local_ws_error() {
         export: None,
         local_ws: None,
         firebase_url: None,
+        no_firebase: false,
+        auth_file: None,
         cup_id: None,
         headless: false,
     };
@@ -230,6 +251,8 @@ fn merge_replay_config_applies_overrides() {
         export: Some(PathBuf::from("replay_result.json")),
         local_ws: Some("127.0.0.1:9010".to_owned()),
         firebase_url: Some("http://127.0.0.1:9005?ns=demo".to_owned()),
+        firebase: false,
+        auth_file: Some(PathBuf::from("replay-auth.json")),
         cup_id: Some("2026-demo".to_owned()),
         headless: true,
     };
@@ -247,7 +270,9 @@ fn merge_replay_config_applies_overrides() {
         local_ws_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9010),
         firebase_url: Some("http://127.0.0.1:9005?ns=demo".to_owned()),
         firebase_auth_env: "VD_FIREBASE_AUTH".to_owned(),
-        firebase_auth_token: None,
+        firebase_api_key: None,
+        firebase_auth_file: Some(PathBuf::from("replay-auth.json")),
+        firebase_auth_source: FirebaseAuthSource::None,
         cup_id: Some("2026-demo".to_owned()),
         headless: true,
     };
@@ -269,6 +294,8 @@ fn merge_resume_config_applies_overrides() {
         export: None,
         local_ws: Some("127.0.0.1:9020".to_owned()),
         firebase_url: Some("https://resume.firebaseio.com".to_owned()),
+        no_firebase: false,
+        auth_file: Some(PathBuf::from("resume-auth.json")),
         cup_id: Some("2026-demo".to_owned()),
         headless: false,
     };
@@ -282,7 +309,9 @@ fn merge_resume_config_applies_overrides() {
         local_ws_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9020),
         firebase_url: Some("https://resume.firebaseio.com".to_owned()),
         firebase_auth_env: "VD_FIREBASE_AUTH".to_owned(),
-        firebase_auth_token: None,
+        firebase_api_key: None,
+        firebase_auth_file: Some(PathBuf::from("resume-auth.json")),
+        firebase_auth_source: FirebaseAuthSource::None,
         cup_id: Some("2026-demo".to_owned()),
         headless: false,
     };
@@ -319,6 +348,8 @@ fn clap_parses_run_and_rejects_url_port_conflict() {
         "127.0.0.1:9001",
         "--firebase-url",
         "https://fb.example.com",
+        "--auth-file",
+        "custom-auth.json",
         "--cup-id",
         "2026-demo",
         "--headless",
@@ -329,20 +360,25 @@ fn clap_parses_run_and_rejects_url_port_conflict() {
     };
     assert_eq!(run_args.port, Some(60005));
     assert_eq!(run_args.event_id.as_deref(), Some("ev-1"));
+    assert_eq!(
+        run_args.auth_file.as_deref(),
+        Some(PathBuf::from("custom-auth.json").as_path())
+    );
     assert_eq!(run_args.cup_id.as_deref(), Some("2026-demo"));
     assert!(run_args.headless);
+}
 
-    assert!(
-        Cli::try_parse_from([
-            "vd-cli",
-            "run",
-            "--url",
-            "ws://1.2.3.4:60003",
-            "--port",
-            "60003",
-        ])
-        .is_err()
-    );
+#[test]
+fn clap_rejects_run_url_port_conflict() {
+    let conflict = Cli::try_parse_from([
+        "vd-cli",
+        "run",
+        "--url",
+        "ws://1.2.3.4:60003",
+        "--port",
+        "60003",
+    ]);
+    assert!(conflict.is_err());
 }
 
 #[test]
@@ -440,7 +476,7 @@ fn resolve_replay_speed_accepts_valid_and_rejects_invalid_values() {
 }
 
 #[test]
-fn clap_parses_cup_upsert_and_publish_subcommands() {
+fn clap_parses_cup_upsert_subcommand() {
     let upsert = Cli::try_parse_from([
         "vd-cli",
         "cup",
@@ -460,10 +496,14 @@ fn clap_parses_cup_upsert_and_publish_subcommands() {
         CupCommand::UpsertConfig {
             file: PathBuf::from("data/cups/2026-demo/cup-config.json"),
             firebase_url: Some("http://127.0.0.1:9005?ns=demo".to_owned()),
+            auth_file: None,
             config: Some(PathBuf::from("vd-cli.toml")),
         }
     );
+}
 
+#[test]
+fn clap_parses_cup_publish_subcommand() {
     let publish = Cli::try_parse_from([
         "vd-cli",
         "cup",
@@ -475,6 +515,8 @@ fn clap_parses_cup_upsert_and_publish_subcommands() {
         "03-finals",
         "--firebase-url",
         "http://127.0.0.1:9005?ns=demo",
+        "--auth-file",
+        "director.json",
     ])
     .expect("cup publish-race should parse");
     let Commands::Cup(publish_cup) = publish.command else {
@@ -487,6 +529,7 @@ fn clap_parses_cup_upsert_and_publish_subcommands() {
             cup_id: "2026-demo".to_owned(),
             race_slug: Some("03-finals".to_owned()),
             firebase_url: Some("http://127.0.0.1:9005?ns=demo".to_owned()),
+            auth_file: Some(PathBuf::from("director.json")),
             config: None,
         }
     );
@@ -503,6 +546,7 @@ fn clap_parses_cup_seed_and_list_subcommands() {
         CupCommand::Seed {
             cups_dir: PathBuf::from("data/cups"),
             firebase_url: None,
+            auth_file: None,
             config: None,
         }
     );
@@ -516,7 +560,376 @@ fn clap_parses_cup_seed_and_list_subcommands() {
         list_cup.command,
         CupCommand::List {
             firebase_url: None,
+            auth_file: None,
             config: Some(PathBuf::from("vd-cli.toml")),
         }
+    );
+}
+
+#[test]
+fn clap_parses_auth_login_and_rejects_hosting_api_key_conflict() {
+    let login = Cli::try_parse_from([
+        "vd-cli",
+        "auth",
+        "login",
+        "--hosting-url",
+        "https://cup.example.com",
+        "--email",
+        "director@example.com",
+        "--password-env",
+        "DIRECTOR_PW",
+        "--auth-file",
+        "auth.json",
+        "--config",
+        "vd-cli.toml",
+    ])
+    .expect("auth login");
+    let Commands::Auth(AuthArgs { command: login_cmd }) = login.command else {
+        panic!("expected Auth command");
+    };
+    assert_eq!(
+        login_cmd,
+        AuthCommand::Login {
+            hosting_url: Some("https://cup.example.com".to_owned()),
+            api_key: None,
+            email: Some("director@example.com".to_owned()),
+            password_env: Some("DIRECTOR_PW".to_owned()),
+            auth_file: Some(PathBuf::from("auth.json")),
+            config: Some(PathBuf::from("vd-cli.toml")),
+        }
+    );
+    let conflict = Cli::try_parse_from([
+        "vd-cli",
+        "auth",
+        "login",
+        "--hosting-url",
+        "https://cup.example.com",
+        "--api-key",
+        "key-123",
+    ]);
+    assert!(conflict.is_err());
+}
+
+#[test]
+fn clap_parses_auth_status_logout_and_live_clear() {
+    let status = Cli::try_parse_from(["vd-cli", "auth", "status", "--auth-file", "auth.json"])
+        .expect("auth status");
+    assert!(matches!(
+        status.command,
+        Commands::Auth(AuthArgs {
+            command: AuthCommand::Status {
+                auth_file: Some(p),
+                config: None,
+            }
+        }) if p == std::path::Path::new("auth.json")
+    ));
+
+    let logout = Cli::try_parse_from(["vd-cli", "auth", "logout"]).expect("auth logout");
+    assert!(matches!(
+        logout.command,
+        Commands::Auth(AuthArgs {
+            command: AuthCommand::Logout {
+                auth_file: None,
+                config: None,
+            }
+        })
+    ));
+
+    let clear = Cli::try_parse_from([
+        "vd-cli",
+        "live",
+        "clear",
+        "--firebase-url",
+        "https://cup.firebaseio.com",
+        "--auth-file",
+        "auth.json",
+        "--config",
+        "vd-cli.toml",
+    ])
+    .expect("live clear");
+    let Commands::Live(LiveArgs { command: clear_cmd }) = clear.command else {
+        panic!("expected Live command");
+    };
+    assert_eq!(
+        clear_cmd,
+        LiveCommand::Clear {
+            firebase_url: Some("https://cup.firebaseio.com".to_owned()),
+            auth_file: Some(PathBuf::from("auth.json")),
+            config: Some(PathBuf::from("vd-cli.toml")),
+        }
+    );
+}
+
+#[test]
+fn is_loopback_firebase_url_detects_emulator_hosts() {
+    assert!(is_loopback_firebase_url("http://127.0.0.1:9005?ns=demo"));
+    assert!(is_loopback_firebase_url("http://localhost:9005?ns=demo"));
+    assert!(is_loopback_firebase_url("http://[::1]:9005?ns=demo"));
+    assert!(is_loopback_firebase_url("https://LOCALHOST:9005"));
+    assert!(!is_loopback_firebase_url("https://my-cup.firebaseio.com"));
+    assert!(!is_loopback_firebase_url(
+        "https://my-cup.europe-west1.firebasedatabase.app"
+    ));
+    assert!(!is_loopback_firebase_url("not-a-url"));
+}
+
+#[test]
+fn resolve_auth_file_path_respects_precedence() {
+    let cli = PathBuf::from("cli.json");
+    let toml = PathBuf::from("toml.json");
+    let default = PathBuf::from("default.json");
+
+    assert_eq!(
+        resolve_auth_file_path(
+            Some(&cli),
+            Some("env.json"),
+            Some(&toml),
+            Some(default.clone())
+        ),
+        Some(cli)
+    );
+    assert_eq!(
+        resolve_auth_file_path(
+            None,
+            Some("  env.json  "),
+            Some(&toml),
+            Some(default.clone())
+        ),
+        Some(PathBuf::from("env.json"))
+    );
+    assert_eq!(
+        resolve_auth_file_path(None, Some("   "), Some(&toml), Some(default.clone())),
+        Some(toml)
+    );
+    assert_eq!(
+        resolve_auth_file_path(None, None, None, Some(default.clone())),
+        Some(default)
+    );
+    assert_eq!(resolve_auth_file_path(None, None, None, None), None);
+}
+
+fn sample_stored_auth() -> StoredFirebaseAuth {
+    StoredFirebaseAuth {
+        schema_version: 1,
+        api_key: "stored-api-key".to_owned(),
+        email: "director@example.com".to_owned(),
+        local_id: "uid-1".to_owned(),
+        refresh_token: "stored-refresh".to_owned(),
+        id_token: Some("stored-id-token".to_owned()),
+        expires_at_micros: Some(UnixMicros::from_micros(9_000_000_000)),
+        hosting_url: None,
+        database_url: None,
+    }
+}
+
+#[test]
+fn resolve_firebase_auth_source_static_and_env_refresh_precedence() {
+    let stored = sample_stored_auth();
+    let store_path = PathBuf::from("auth.json");
+
+    let static_src = resolve_firebase_auth_source(&AuthResolutionInputs {
+        firebase_url: Some("https://cup.firebaseio.com".to_owned()),
+        explicit_cli_auth_file: true,
+        static_token: Some("owner".to_owned()),
+        refresh_token: Some("env-refresh".to_owned()),
+        api_key: Some("env-key".to_owned()),
+        stored_auth: Some(stored.clone()),
+        auth_file_path: Some(store_path.clone()),
+    });
+    assert_eq!(
+        static_src,
+        FirebaseAuthSource::StaticToken("owner".to_owned())
+    );
+
+    let env_refresh = resolve_firebase_auth_source(&AuthResolutionInputs {
+        firebase_url: Some("https://cup.firebaseio.com".to_owned()),
+        explicit_cli_auth_file: false,
+        static_token: Some("   ".to_owned()),
+        refresh_token: Some("env-refresh".to_owned()),
+        api_key: Some("env-key".to_owned()),
+        stored_auth: Some(stored),
+        auth_file_path: Some(store_path),
+    });
+    let FirebaseAuthSource::RefreshToken(cfg) = env_refresh else {
+        panic!("expected env RefreshToken");
+    };
+    assert_eq!(cfg.api_key, "env-key");
+    assert_eq!(cfg.refresh_token, "env-refresh");
+    assert_eq!(cfg.persist_path, None);
+    assert_eq!(cfg.secure_token_base_url, DEFAULT_SECURE_TOKEN_BASE);
+    assert_eq!(cfg.refresh_margin, DEFAULT_TOKEN_REFRESH_MARGIN);
+}
+
+#[test]
+fn resolve_firebase_auth_source_stored_and_loopback_guard() {
+    let stored = sample_stored_auth();
+    let store_path = PathBuf::from("auth.json");
+
+    let stored_prod = resolve_firebase_auth_source(&AuthResolutionInputs {
+        firebase_url: Some("https://cup.firebaseio.com".to_owned()),
+        explicit_cli_auth_file: false,
+        static_token: None,
+        refresh_token: Some("env-refresh-without-key".to_owned()),
+        api_key: None,
+        stored_auth: Some(stored.clone()),
+        auth_file_path: Some(store_path.clone()),
+    });
+    let FirebaseAuthSource::RefreshToken(prod_cfg) = stored_prod else {
+        panic!("expected stored RefreshToken");
+    };
+    assert_eq!(prod_cfg.persist_path.as_deref(), Some(store_path.as_path()));
+    assert_eq!(prod_cfg.email.as_deref(), Some("director@example.com"));
+    assert!(prod_cfg.cached_id_token.is_some());
+
+    let loopback_blocked = resolve_firebase_auth_source(&AuthResolutionInputs {
+        firebase_url: Some("http://127.0.0.1:9005?ns=demo".to_owned()),
+        explicit_cli_auth_file: false,
+        stored_auth: Some(stored.clone()),
+        auth_file_path: Some(store_path.clone()),
+        ..AuthResolutionInputs::default()
+    });
+    assert_eq!(loopback_blocked, FirebaseAuthSource::None);
+
+    let loopback_explicit = resolve_firebase_auth_source(&AuthResolutionInputs {
+        firebase_url: Some("http://127.0.0.1:9005?ns=demo".to_owned()),
+        explicit_cli_auth_file: true,
+        stored_auth: Some(stored),
+        auth_file_path: Some(store_path),
+        ..AuthResolutionInputs::default()
+    });
+    assert!(matches!(
+        loopback_explicit,
+        FirebaseAuthSource::RefreshToken(_)
+    ));
+}
+
+#[test]
+fn auth_resolution_inputs_debug_redacts_secrets() {
+    let dbg = format!(
+        "{:?}",
+        AuthResolutionInputs {
+            firebase_url: None,
+            explicit_cli_auth_file: false,
+            static_token: Some("SECRET_STATIC".to_owned()),
+            refresh_token: Some("SECRET_REFRESH".to_owned()),
+            api_key: Some("SECRET_API_KEY".to_owned()),
+            stored_auth: None,
+            auth_file_path: None,
+        }
+    );
+    assert!(!dbg.contains("SECRET_STATIC"));
+    assert!(!dbg.contains("SECRET_REFRESH"));
+    assert!(!dbg.contains("SECRET_API_KEY"));
+}
+
+#[test]
+fn clap_and_merge_handle_no_firebase_and_replay_firebase_flags() {
+    let run_parsed = Cli::try_parse_from(["vd-cli", "run", "--no-firebase"])
+        .expect("run --no-firebase should parse");
+    let Commands::Run(run_args) = run_parsed.command else {
+        panic!("expected Run command");
+    };
+    assert!(run_args.no_firebase);
+    let mut base = CliConfig::default();
+    base.sinks.firebase_url = Some("https://toml.firebaseio.com".to_owned());
+    let merged_run = merge_run_config(base.clone(), &run_args).expect("merge run");
+    assert_eq!(merged_run.firebase_url, None);
+
+    let resume_parsed = Cli::try_parse_from(["vd-cli", "resume", "cp.json", "--no-firebase"])
+        .expect("resume --no-firebase should parse");
+    let Commands::Resume(resume_args) = resume_parsed.command else {
+        panic!("expected Resume command");
+    };
+    assert!(resume_args.no_firebase);
+    let merged_resume = merge_resume_config(base, &resume_args).expect("merge resume");
+    assert_eq!(merged_resume.firebase_url, None);
+
+    let replay_parsed = Cli::try_parse_from(["vd-cli", "replay", "capture.jsonl", "--firebase"])
+        .expect("replay --firebase should parse");
+    let Commands::Replay(replay_args) = replay_parsed.command else {
+        panic!("expected Replay command");
+    };
+    assert!(replay_args.firebase);
+}
+
+#[test]
+fn clap_rejects_firebase_flag_conflicts() {
+    assert!(
+        Cli::try_parse_from([
+            "vd-cli",
+            "run",
+            "--no-firebase",
+            "--firebase-url",
+            "https://explicit.firebaseio.com",
+        ])
+        .is_err()
+    );
+    assert!(
+        Cli::try_parse_from([
+            "vd-cli",
+            "resume",
+            "cp.json",
+            "--no-firebase",
+            "--firebase-url",
+            "https://explicit.firebaseio.com",
+        ])
+        .is_err()
+    );
+    assert!(
+        Cli::try_parse_from([
+            "vd-cli",
+            "replay",
+            "capture.jsonl",
+            "--firebase",
+            "--firebase-url",
+            "https://explicit.firebaseio.com",
+        ])
+        .is_err()
+    );
+}
+
+#[test]
+fn select_effective_firebase_url_covers_all_modes() {
+    let explicit = Some("https://explicit.firebaseio.com");
+    let stored = Some("https://stored.firebaseio.com");
+
+    // --no-firebase overrides both explicit config and stored URL.
+    assert_eq!(
+        select_effective_firebase_url(explicit, stored, true, true),
+        None
+    );
+    assert_eq!(
+        select_effective_firebase_url(None, stored, true, true),
+        None
+    );
+
+    // Explicit URL beats stored URL across auto and non-auto modes.
+    assert_eq!(
+        select_effective_firebase_url(explicit, stored, false, true).as_deref(),
+        explicit
+    );
+    assert_eq!(
+        select_effective_firebase_url(explicit, stored, false, false).as_deref(),
+        explicit
+    );
+
+    // Auto mode (run, resume, replay --firebase, cup, live clear) uses stored URL.
+    assert_eq!(
+        select_effective_firebase_url(None, stored, false, true).as_deref(),
+        stored
+    );
+    assert_eq!(
+        select_effective_firebase_url(Some("   "), stored, false, true).as_deref(),
+        stored
+    );
+    assert_eq!(
+        select_effective_firebase_url(None, Some("   "), false, true),
+        None
+    );
+
+    // Default replay (auto_from_stored = false) stays local-only when no explicit URL is set.
+    assert_eq!(
+        select_effective_firebase_url(None, stored, false, false),
+        None
     );
 }

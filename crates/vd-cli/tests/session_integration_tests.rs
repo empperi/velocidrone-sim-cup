@@ -26,8 +26,8 @@ use vd_core::{
 };
 use vd_protocol::{CaptureReader, parse_capture_event};
 use vd_sinks::{
-    FirebaseRtdbConfig, FirebaseRtdbPublisher, FirebaseSinkUpdate, LiveStateSnapshot, LocalLiveHub,
-    load_json_checkpoint,
+    FirebaseAuthSource, FirebaseRtdbConfig, FirebaseRtdbPublisher, FirebaseSinkUpdate,
+    LiveStateSnapshot, LocalLiveHub, load_json_checkpoint,
 };
 use vd_types::time::{Clock, FakeClock, SystemClock, UnixMicros};
 use vd_types::{
@@ -80,7 +80,9 @@ fn replay_options(
         local_ws_addr: loopback_ephemeral(),
         firebase_url: None,
         firebase_auth_env: "VD_FIREBASE_AUTH".to_owned(),
-        firebase_auth_token: None,
+        firebase_api_key: None,
+        firebase_auth_file: None,
+        firebase_auth_source: FirebaseAuthSource::None,
         cup_id: None,
         headless: true,
     }
@@ -330,7 +332,9 @@ async fn run_initial_live_capture_phase(
         local_ws_addr: loopback_ephemeral(),
         firebase_url: None,
         firebase_auth_env: "VD_FIREBASE_AUTH".to_owned(),
-        firebase_auth_token: None,
+        firebase_api_key: None,
+        firebase_auth_file: None,
+        firebase_auth_source: FirebaseAuthSource::None,
         cup_id: None,
         headless: true,
     };
@@ -378,7 +382,9 @@ async fn run_resumed_finals_phase(
         local_ws_addr: loopback_ephemeral(),
         firebase_url: None,
         firebase_auth_env: "VD_FIREBASE_AUTH".to_owned(),
-        firebase_auth_token: None,
+        firebase_api_key: None,
+        firebase_auth_file: None,
+        firebase_auth_source: FirebaseAuthSource::None,
         cup_id: None,
         headless: true,
     };
@@ -943,7 +949,7 @@ async fn replay_with_firebase_url_and_cup_id_streams_live_and_publishes_cup_race
         Some(export_path.clone()),
     );
     options.firebase_url = Some(format!("http://{bound}?ns=demo-rtdb"));
-    options.firebase_auth_token = Some("owner".to_owned());
+    options.firebase_auth_source = FirebaseAuthSource::StaticToken("owner".to_owned());
     options.cup_id = Some("2026-demo".to_owned());
 
     let clock = SharedClock(Arc::new(FakeClock::new(UnixMicros::from_micros(t0))));
@@ -1007,7 +1013,7 @@ async fn replay_warns_immediately_on_startup_when_firebase_auth_missing() -> any
         None,
     );
     options.firebase_url = Some(format!("http://{bound}?ns=demo"));
-    options.firebase_auth_token = None;
+    options.firebase_auth_source = FirebaseAuthSource::None;
     let clock = FakeClock::new(UnixMicros::from_micros(1_700_000_000_000_000));
     let (handles, channels) = session_channel_pair(options.local_ws_addr, true, None);
     let task = tokio::spawn(run_replay_session(options, clock, None, false, channels));
