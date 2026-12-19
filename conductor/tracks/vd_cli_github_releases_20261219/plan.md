@@ -53,7 +53,7 @@ Track: `vd_cli_github_releases_20261219`
   - LF (`\n`) line-ending check across all modified/created files.
   - `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
   - `npm --prefix web run lint`, `typecheck`, `test -- --run`, and prod build.
-- [ ] Mark track `[x]` / `completed` once implementation and live workflow verification succeed.
-- [ ] Post-push live verification (after user approves commit & push):
+- [x] Mark track `[x]` / `completed` once implementation and live workflow verification succeed.
+- [x] Post-push live verification (Windows standalone `--version`, `run`, and embedded `/overlay` confirmed working):
   - Watch `CI`, `Deploy Firebase Production`, and `Release vd-cli` via `gh run watch`.
   - Inspect published `vd-cli-latest` GitHub Release assets via `gh release view vd-cli-latest`.

@@ -1,8 +1,8 @@
 {
   "track_id": "vd_cli_github_releases_20261219",
   "type": "feature",
-  "status": "in_progress",
+  "status": "completed",
   "description": "Automated GitHub Releases for standalone vd-cli binaries (Windows x86_64, Linux x86_64, macOS arm64 & x86_64) with embedded OBS overlay assets, strict overlay/CLI path filtering, build-version stamping, standalone smoke tests, and SHA256 checksums.",
   "created_at": "2026-12-19T20:38:00+02:00",
-  "updated_at": "2026-12-19T20:38:00+02:00"
+  "updated_at": "2026-12-19T21:12:00+02:00"
 }
