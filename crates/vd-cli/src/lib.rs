@@ -14,8 +14,9 @@ pub use auth_commands::{
     run_auth_command, run_auth_login_with, run_auth_logout_with, run_auth_status_with,
 };
 pub use cli::{
-    AuthArgs, AuthCommand, CaptureArgs, Cli, Commands, CupArgs, CupCommand, InspectArgs, LiveArgs,
-    LiveCommand, ReplayArgs, ResumeArgs, RunArgs, default_capture_path, format_notification,
+    AuthArgs, AuthCommand, CLI_VERSION, CaptureArgs, Cli, Commands, CupArgs, CupCommand,
+    InspectArgs, LiveArgs, LiveCommand, ReplayArgs, ResumeArgs, RunArgs, default_capture_path,
+    format_notification,
 };
 pub use commands::{
     run_capture, run_command, run_from_env, run_inspect, run_live, run_replay, run_resume,

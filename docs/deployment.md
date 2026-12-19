@@ -181,7 +181,64 @@ Once Hosting has been initialized (either via the first deployment in Step 4 or 
 
 ---
 
-## Step 6: Set Up Race Director Authentication (`vd-cli`)
+## Step 6: Install `vd-cli` & Set Up Race Director Authentication
+
+### Installing `vd-cli` (Prebuilt Binaries)
+
+Download the prebuilt archive matching your Race Director machine from **GitHub Releases** (`https://github.com/<OWNER>/<REPO>/releases`):
+
+- **`vd-cli-latest`** — rolling prerelease updated from `main` for the latest build.
+- **`v*` tags** — immutable versioned releases for pinned event setups.
+
+| Platform | Archive |
+| :--- | :--- |
+| Windows (x86_64) | `vd-cli-windows-x86_64.zip` |
+| Linux (x86_64) | `vd-cli-linux-x86_64.tar.gz` |
+| macOS (Apple Silicon) | `vd-cli-macos-arm64.tar.gz` |
+| macOS (Intel) | `vd-cli-macos-x86_64.tar.gz` |
+
+Also download `SHA256SUMS.txt` from the same release to verify archive integrity before extracting.
+
+#### Verify Checksums
+
+- **Windows (PowerShell):**
+
+  ```powershell
+  Get-FileHash -Algorithm SHA256 .\vd-cli-windows-x86_64.zip
+  Get-Content .\SHA256SUMS.txt
+  ```
+
+- **Linux:**
+
+  ```bash
+  sha256sum -c SHA256SUMS.txt --ignore-missing
+  ```
+
+- **macOS:**
+
+  ```bash
+  shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+  ```
+
+#### Extract & Handle Unsigned Binary Warnings
+
+Release binaries are currently unsigned, so your OS may display a warning on first launch:
+
+- **Windows:** Extract `vd-cli-windows-x86_64.zip` (for example with `Expand-Archive`). If Windows SmartScreen blocks execution, run `Unblock-File .\vd-cli.exe` in PowerShell (or click **More info → Run anyway** in the prompt).
+- **Linux:** Extract `tar -xzf vd-cli-linux-x86_64.tar.gz`, mark the binary executable with `chmod +x vd-cli`, and move it onto your `PATH` (for example `/usr/local/bin/vd-cli`).
+- **macOS:** Extract `tar -xzf vd-cli-macos-arm64.tar.gz` (or `vd-cli-macos-x86_64.tar.gz`). If Gatekeeper blocks the binary, clear the quarantine attribute with `xattr -d com.apple.quarantine ./vd-cli` and ensure it is executable (`chmod +x ./vd-cli`).
+
+#### Verify Installation
+
+Confirm the CLI executes and prints its version:
+
+```bash
+vd-cli --version
+```
+
+When running a live session or local replay, open `http://127.0.0.1:<PORT>/overlay` (using the local overlay port printed by `vd-cli`, or the default port) in a browser or OBS Browser Source to confirm the embedded overlay responds.
+
+### Configuring Race Director Authentication
 
 `vd-cli` authenticates Realtime Database writes with **Firebase Authentication (Email/Password + Refresh Token)** and automatically refreshes the 1-hour ID token during multi-hour events—proactively **5 minutes before expiry** via the injected clock, plus a single forced-refresh retry if RTDB returns HTTP `401 Unauthorized`.
 

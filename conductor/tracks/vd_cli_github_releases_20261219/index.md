@@ -1,7 +1,7 @@
 # Track: GitHub Binary Releases for vd-cli (Windows, Linux, macOS)
 
 - **Track ID:** `vd_cli_github_releases_20261219`
-- **Status:** New / Pending Approval
+- **Status:** In Progress
 
 ## Track Documents
 - [Specification (`spec.md`)](./spec.md)

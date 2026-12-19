@@ -66,3 +66,8 @@ url = "2"
 vd-types = { path = "crates/vd-types" }
 vd-protocol = { path = "crates/vd-protocol" }
 tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

@@ -1,0 +1,569 @@
+name: Release vd-cli
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - 'v*'
+    # GitHub Actions evaluates path filters only for branch pushes; v* tags always run.
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/**'
+      - 'web/src/overlay/**'
+      - 'web/src/components/overlay/**'
+      - 'web/src/views/OverlayView.vue'
+      - 'web/src/adapters/**'
+      - 'web/src/composables/**'
+      - 'web/src/generated/**'
+      - 'web/src/viewHelpers.ts'
+      - 'web/src/clock.ts'
+      - 'web/src/App.vue'
+      - 'web/src/main.ts'
+      - 'web/src/router.ts'
+      - 'web/index.html'
+      - 'web/package.json'
+      - 'web/package-lock.json'
+      - 'web/vite.config.ts'
+      - '.github/workflows/release-vd-cli.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: release-vd-cli-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-web:
+    name: Build embedded overlay bundle
+    runs-on: ubuntu-latest
+    outputs:
+      build_version: ${{ steps.meta.outputs.build_version }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Compute release version metadata
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkg_version="$(python3 - <<'EOF'
+          import tomllib
+          from pathlib import Path
+
+          data = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))
+          print(data["workspace"]["package"]["version"])
+          EOF
+          )"
+          if [ -z "${pkg_version}" ]; then
+            echo "::error::Failed to read [workspace.package].version from Cargo.toml"
+            exit 1
+          fi
+
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            release_tag="${GITHUB_REF_NAME}"
+            build_version="${GITHUB_REF_NAME#v}"
+            is_prerelease="false"
+          else
+            release_tag="vd-cli-latest"
+            short_sha="${GITHUB_SHA:0:7}"
+            build_version="${pkg_version}+${short_sha}"
+            is_prerelease="true"
+          fi
+
+          {
+            echo "build_version=${build_version}"
+            echo "release_tag=${release_tag}"
+            echo "is_prerelease=${is_prerelease}"
+          } >> "${GITHUB_OUTPUT}"
+
+          echo "Computed metadata: version=${build_version}, tag=${release_tag}, prerelease=${is_prerelease}"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm --prefix web ci
+
+      - name: Lint
+        run: npm --prefix web run lint
+
+      - name: Typecheck
+        run: npm --prefix web run typecheck
+
+      - name: Test
+        run: npm --prefix web test -- --run
+
+      - name: Build production bundle
+        env:
+          VITE_DISABLE_STATIC_CUP_DATA: "true"
+        run: npm --prefix web run build
+
+      - name: Verify embedded web bundle output
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f web/dist/index.html
+          test -d web/dist/assets
+          if grep -rnF -- "2026-demo" web/dist/assets; then
+            echo "::error::Found forbidden '2026-demo' reference in web/dist/assets"
+            exit 1
+          fi
+
+      - name: Upload web dist artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-dist
+          path: web/dist
+          if-no-files-found: error
+          retention-days: 1
+
+  build-binaries:
+    name: Build (${{ matrix.target }})
+    needs: build-web
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset: vd-cli-windows-x86_64.zip
+            archive: zip
+            bin: vd-cli.exe
+            smoke: native-win
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            asset: vd-cli-linux-x86_64.tar.gz
+            archive: targz
+            bin: vd-cli
+            smoke: native-unix
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            asset: vd-cli-macos-arm64.tar.gz
+            archive: targz
+            bin: vd-cli
+            smoke: native-unix
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            asset: vd-cli-macos-x86_64.tar.gz
+            archive: targz
+            bin: vd-cli
+            smoke: cross-macos-x64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download web dist artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: Verify downloaded web dist
+        shell: bash
+        run: test -f web/dist/index.html
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Build release binary
+        env:
+          VD_REQUIRE_EMBEDDED_WEB: "1"
+          VD_CLI_BUILD_VERSION: ${{ needs.build-web.outputs.build_version }}
+        run: cargo build --release --locked -p vd-cli --target ${{ matrix.target }}
+
+      - name: Package zip archive
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        env:
+          MATRIX_TARGET: ${{ matrix.target }}
+          MATRIX_ASSET: ${{ matrix.asset }}
+          MATRIX_BIN: ${{ matrix.bin }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path "target/$env:MATRIX_TARGET/release/$env:MATRIX_BIN" -DestinationPath "dist/$env:MATRIX_ASSET" -Force
+
+      - name: Package tar.gz archive
+        if: matrix.archive == 'targz'
+        shell: bash
+        env:
+          MATRIX_TARGET: ${{ matrix.target }}
+          MATRIX_ASSET: ${{ matrix.asset }}
+          MATRIX_BIN: ${{ matrix.bin }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          chmod +x "target/${MATRIX_TARGET}/release/${MATRIX_BIN}"
+          tar -czf "dist/${MATRIX_ASSET}" -C "target/${MATRIX_TARGET}/release" "${MATRIX_BIN}"
+
+      - name: Smoke test (native Windows)
+        if: matrix.smoke == 'native-win'
+        shell: pwsh
+        env:
+          EXPECTED_VERSION: ${{ needs.build-web.outputs.build_version }}
+          ARCHIVE_PATH: dist/${{ matrix.asset }}
+          BIN_NAME: ${{ matrix.bin }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tmp = Join-Path ([System.IO.Path]::GetTempPath()) "vd-cli-smoke-$([guid]::NewGuid().ToString('N'))"
+          $proc = $null
+          try {
+            New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+            Expand-Archive -Path $env:ARCHIVE_PATH -DestinationPath $tmp -Force
+            $bin = Join-Path $tmp $env:BIN_NAME
+
+            $versionOut = (& $bin --version | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0 -or -not $versionOut.Contains($env:EXPECTED_VERSION)) {
+              throw "Unexpected --version output '$versionOut' (expected substring '$env:EXPECTED_VERSION', exit $LASTEXITCODE)"
+            }
+            Write-Host "Verified --version: $versionOut"
+
+            & $bin --help | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+              throw "--help exited with code $LASTEXITCODE"
+            }
+
+            $cpPath = Join-Path $tmp 'cp.json'
+            $capPath = Join-Path $tmp 'cap.jsonl'
+            $exportPath = Join-Path $tmp 'out.json'
+            $stdoutLog = Join-Path $tmp 'stdout.log'
+            $stderrLog = Join-Path $tmp 'stderr.log'
+
+            $proc = Start-Process -FilePath $bin -ArgumentList @(
+              'run',
+              '--headless',
+              '--no-firebase',
+              '--url', 'ws://127.0.0.1:1',
+              '--local-ws', '127.0.0.1:19123',
+              '--checkpoint', "`"$cpPath`"",
+              '--capture-out', "`"$capPath`"",
+              '--export', "`"$exportPath`""
+            ) -PassThru -NoNewWindow -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog
+
+            $ready = $false
+            for ($i = 0; $i -lt 30; $i++) {
+              if ($proc.HasExited) {
+                $errText = if (Test-Path $stderrLog) { Get-Content $stderrLog -Raw } else { '' }
+                throw "vd-cli exited prematurely with code $($proc.ExitCode). stderr: $errText"
+              }
+              try {
+                $health = Invoke-WebRequest -Uri 'http://127.0.0.1:19123/health' -TimeoutSec 2
+                if ($health.StatusCode -eq 200) {
+                  $ready = $true
+                  break
+                }
+              } catch {
+                Start-Sleep -Milliseconds 500
+              }
+            }
+            if (-not $ready) {
+              $errText = if (Test-Path $stderrLog) { Get-Content $stderrLog -Raw } else { '' }
+              throw "Timed out waiting for /health. stderr: $errText"
+            }
+
+            $overlay = Invoke-WebRequest -Uri 'http://127.0.0.1:19123/overlay' -TimeoutSec 5
+            if ($overlay.StatusCode -ne 200 -or -not $overlay.Content.Contains('<div id="app">')) {
+              throw "/overlay check failed (status $($overlay.StatusCode))"
+            }
+
+            $jsMatch = [regex]::Match($overlay.Content, '/assets/[^"'' ]+\.js')
+            $cssMatch = [regex]::Match($overlay.Content, '/assets/[^"'' ]+\.css')
+            if (-not $jsMatch.Success) {
+              throw "No /assets/*.js reference found in /overlay HTML"
+            }
+            if (-not $cssMatch.Success) {
+              throw "No /assets/*.css reference found in /overlay HTML"
+            }
+
+            $jsRes = Invoke-WebRequest -Uri "http://127.0.0.1:19123$($jsMatch.Value)" -TimeoutSec 5
+            if ($jsRes.StatusCode -ne 200) {
+              throw "Asset $($jsMatch.Value) returned HTTP $($jsRes.StatusCode)"
+            }
+            $cssRes = Invoke-WebRequest -Uri "http://127.0.0.1:19123$($cssMatch.Value)" -TimeoutSec 5
+            if ($cssRes.StatusCode -ne 200) {
+              throw "Asset $($cssMatch.Value) returned HTTP $($cssRes.StatusCode)"
+            }
+            Write-Host "Smoke test passed: $($jsMatch.Value), $($cssMatch.Value)"
+          } finally {
+            if ($null -ne $proc -and -not $proc.HasExited) {
+              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+              try { $proc.WaitForExit(3000) | Out-Null } catch {}
+            }
+            if (Test-Path $tmp) {
+              Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+            }
+          }
+
+      - name: Smoke test (native Unix)
+        if: matrix.smoke == 'native-unix'
+        shell: bash
+        env:
+          EXPECTED_VERSION: ${{ needs.build-web.outputs.build_version }}
+          ARCHIVE_PATH: dist/${{ matrix.asset }}
+          BIN_NAME: ${{ matrix.bin }}
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          pid=""
+          cleanup() {
+            if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
+              kill "${pid}" 2>/dev/null || true
+              wait "${pid}" 2>/dev/null || true
+            fi
+            rm -rf "${tmp}"
+          }
+          trap cleanup EXIT
+
+          tar -xzf "${ARCHIVE_PATH}" -C "${tmp}"
+          bin="${tmp}/${BIN_NAME}"
+          chmod +x "${bin}"
+
+          version_out="$("${bin}" --version)"
+          case "${version_out}" in
+            *"${EXPECTED_VERSION}"*) echo "Verified --version: ${version_out}" ;;
+            *)
+              echo "::error::Unexpected --version output '${version_out}' (expected substring '${EXPECTED_VERSION}')"
+              exit 1
+              ;;
+          esac
+
+          "${bin}" --help >/dev/null
+
+          "${bin}" run \
+            --headless \
+            --no-firebase \
+            --url ws://127.0.0.1:1 \
+            --local-ws 127.0.0.1:19123 \
+            --checkpoint "${tmp}/cp.json" \
+            --capture-out "${tmp}/cap.jsonl" \
+            --export "${tmp}/out.json" \
+            >"${tmp}/stdout.log" 2>"${tmp}/stderr.log" &
+          pid=$!
+
+          ready=0
+          for _ in $(seq 1 30); do
+            if ! kill -0 "${pid}" 2>/dev/null; then
+              echo "::error::vd-cli exited prematurely"
+              cat "${tmp}/stderr.log" || true
+              exit 1
+            fi
+            if curl -fsS http://127.0.0.1:19123/health >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            sleep 0.5
+          done
+
+          if [ "${ready}" -ne 1 ]; then
+            echo "::error::Timed out waiting for /health"
+            cat "${tmp}/stderr.log" || true
+            exit 1
+          fi
+
+          overlay_status="$(curl -fsS -o "${tmp}/overlay.html" -w '%{http_code}' http://127.0.0.1:19123/overlay)"
+          if [ "${overlay_status}" != "200" ] || ! grep -qF '<div id="app">' "${tmp}/overlay.html"; then
+            echo "::error::/overlay check failed (status ${overlay_status})"
+            exit 1
+          fi
+
+          js_asset="$(grep -oE '/assets/[^"'\'' ]+\.js' "${tmp}/overlay.html" | head -n 1 || true)"
+          css_asset="$(grep -oE '/assets/[^"'\'' ]+\.css' "${tmp}/overlay.html" | head -n 1 || true)"
+          if [ -z "${js_asset}" ] || [ -z "${css_asset}" ]; then
+            echo "::error::Missing /assets/*.js or /assets/*.css reference in /overlay HTML"
+            exit 1
+          fi
+
+          js_status="$(curl -fsS -o /dev/null -w '%{http_code}' "http://127.0.0.1:19123${js_asset}")"
+          css_status="$(curl -fsS -o /dev/null -w '%{http_code}' "http://127.0.0.1:19123${css_asset}")"
+          if [ "${js_status}" != "200" ] || [ "${css_status}" != "200" ]; then
+            echo "::error::Asset check failed (js=${js_status}, css=${css_status})"
+            exit 1
+          fi
+
+          echo "Smoke test passed: ${js_asset}, ${css_asset}"
+
+      - name: Smoke test (cross-compiled macOS x86_64)
+        if: matrix.smoke == 'cross-macos-x64'
+        shell: bash
+        env:
+          ARCHIVE_PATH: dist/${{ matrix.asset }}
+          BIN_NAME: ${{ matrix.bin }}
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "${tmp}"' EXIT
+
+          tar -xzf "${ARCHIVE_PATH}" -C "${tmp}"
+          bin="${tmp}/${BIN_NAME}"
+
+          arch_info="$(file "${bin}")"
+          echo "${arch_info}"
+          if ! printf '%s\n' "${arch_info}" | grep -qF 'Mach-O 64-bit executable x86_64'; then
+            echo "::error::Expected Mach-O 64-bit executable x86_64, got: ${arch_info}"
+            exit 1
+          fi
+
+          if ! LC_ALL=C grep -qa '<div id="app">' "${bin}"; then
+            echo "::error::Embedded web marker '<div id=\"app\">' not found in binary"
+            exit 1
+          fi
+
+          echo "Cross-compiled macOS x86_64 checks passed."
+
+      - name: Upload release archive artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-web, build-binaries]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Download release archives
+        uses: actions/download-artifact@v7
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+
+      - name: Verify archives and generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          for asset in \
+            vd-cli-windows-x86_64.zip \
+            vd-cli-linux-x86_64.tar.gz \
+            vd-cli-macos-arm64.tar.gz \
+            vd-cli-macos-x86_64.tar.gz; do
+            test -f "dist/${asset}"
+          done
+          (
+            cd dist
+            sha256sum \
+              vd-cli-windows-x86_64.zip \
+              vd-cli-linux-x86_64.tar.gz \
+              vd-cli-macos-arm64.tar.gz \
+              vd-cli-macos-x86_64.tar.gz > SHA256SUMS.txt
+          )
+          cat dist/SHA256SUMS.txt
+
+      - name: Build release notes
+        shell: bash
+        env:
+          BUILD_VERSION: ${{ needs.build-web.outputs.build_version }}
+          RELEASE_TAG: ${{ needs.build-web.outputs.release_tag }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          built_at="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          {
+            printf '## Build Metadata\n\n'
+            printf -- '- **Version:** `%s`\n' "${BUILD_VERSION}"
+            printf -- '- **Tag:** `%s`\n' "${RELEASE_TAG}"
+            printf -- '- **Commit:** `%s`\n' "${COMMIT_SHA}"
+            printf -- '- **Built (UTC):** `%s`\n\n' "${built_at}"
+            cat <<'EOF'
+          ## Quick Install
+
+          ### Windows (PowerShell)
+          ```powershell
+          Expand-Archive -Path vd-cli-windows-x86_64.zip -DestinationPath .\vd-cli
+          .\vd-cli\vd-cli.exe --version
+          ```
+          If Windows SmartScreen warns about an unrecognized app, choose **More info** -> **Run anyway**.
+
+          ### Linux
+          ```bash
+          tar -xzf vd-cli-linux-x86_64.tar.gz
+          chmod +x ./vd-cli
+          ./vd-cli --version
+          ```
+
+          ### macOS
+          Download `vd-cli-macos-arm64.tar.gz` (Apple Silicon) or `vd-cli-macos-x86_64.tar.gz` (Intel):
+          ```bash
+          tar -xzf vd-cli-macos-arm64.tar.gz
+          xattr -d com.apple.quarantine ./vd-cli
+          chmod +x ./vd-cli
+          ./vd-cli --version
+          ```
+
+          ## SHA-256 Checksums
+          ```text
+          EOF
+            cat dist/SHA256SUMS.txt
+            printf '```\n'
+          } > release-notes.md
+
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.build-web.outputs.release_tag }}
+          IS_PRERELEASE: ${{ needs.build-web.outputs.is_prerelease }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "${IS_PRERELEASE}" = "true" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -f "${RELEASE_TAG}" "${COMMIT_SHA}"
+            git push -f origin "refs/tags/${RELEASE_TAG}"
+
+            if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+              gh release edit "${RELEASE_TAG}" \
+                --title "vd-cli (latest main)" \
+                --notes-file release-notes.md \
+                --prerelease
+              gh release upload "${RELEASE_TAG}" dist/* --clobber
+            else
+              gh release create "${RELEASE_TAG}" dist/* \
+                --title "vd-cli (latest main)" \
+                --notes-file release-notes.md \
+                --prerelease \
+                --target "${COMMIT_SHA}"
+            fi
+          else
+            if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+              gh release edit "${RELEASE_TAG}" \
+                --title "vd-cli ${RELEASE_TAG}" \
+                --notes-file release-notes.md \
+                --latest
+              gh release upload "${RELEASE_TAG}" dist/* --clobber
+            else
+              gh release create "${RELEASE_TAG}" dist/* \
+                --title "vd-cli ${RELEASE_TAG}" \
+                --notes-file release-notes.md \
+                --generate-notes \
+                --latest
+            fi
+          fi

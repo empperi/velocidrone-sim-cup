@@ -9,11 +9,17 @@ use vd_types::time::{ElapsedMicros, UnixMicros};
 
 const DEFAULT_PREVIEW_MAX_CHARS: usize = 120;
 
+/// Effective CLI version string stamped at compile time (`VD_CLI_BUILD_VERSION` or `CARGO_PKG_VERSION`).
+pub const CLI_VERSION: &str = match option_env!("VD_CLI_BUILD_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 /// Top-level `vd-cli` command-line parser.
 #[derive(Debug, Parser)]
 #[command(
     name = "vd-cli",
-    version,
+    version = CLI_VERSION,
     about = "Velocidrone simulator racing cup telemetry capture and protocol inspector"
 )]
 pub struct Cli {

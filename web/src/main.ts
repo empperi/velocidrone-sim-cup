@@ -3,6 +3,7 @@ import { discoverHostingRtdbUrl } from './adapters/firebaseHostingConfig';
 import App from './App.vue';
 import { createAppRouter } from './router';
 import './style.css';
+import './overlay/overlay.css';
 
 async function bootstrap(): Promise<void> {
   const discoveredRtdbUrl = await discoverHostingRtdbUrl({

@@ -4,9 +4,11 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use tempfile::tempdir;
-use vd_cli::{Cli, Commands, InspectArgs, default_capture_path, format_notification, run_inspect};
+use vd_cli::{
+    CLI_VERSION, Cli, Commands, InspectArgs, default_capture_path, format_notification, run_inspect,
+};
 use vd_protocol::{CaptureEvent, CaptureNotification, CaptureSummary, CaptureWriter};
 use vd_types::time::{ElapsedMicros, FakeClock, UnixMicros};
 
@@ -41,6 +43,12 @@ async fn write_sample_jsonl(path: &std::path::Path) -> anyhow::Result<()> {
         .await?;
     writer.sync_file().await?;
     Ok(())
+}
+
+#[test]
+fn cli_command_uses_cli_version_constant() {
+    assert_ne!(CLI_VERSION, "");
+    assert_eq!(Cli::command().get_version(), Some(CLI_VERSION));
 }
 
 #[test]
