@@ -283,13 +283,19 @@ When running a live session or local replay, open `http://127.0.0.1:<PORT>/overl
 
    - Writes starter `vd-cli.toml` and `cup-config.json` files inside the target directory (`--dir` defaults to the current directory).
    - Customize defaults with `--cup-id` and `--cup-title`; pass `--force` to overwrite existing files.
+   - **Optional `pilotAliases` in `cup-config.json`:** Add a `"pilotAliases"` map (for example, `{"oldname": "NewName", "uid:42": "CanonicalName"}`) to merge renamed pilots or updated simulator user IDs across Cup rounds under one canonical display name. `"uid:<id>"` entries take precedence over case-insensitive trimmed name keys.
 
-7. Race-night heartbeat and client staleness behavior:
+7. Race-day TUI overrides and recovery controls:
+
+   - **Heat Editor (`[E]`):** During Finals, open the Heat Editor to manually adjust a pilot's heat outcome (position, points, `DNS`, or `DQ` with `0` points) and attach an optional Race Director note explaining the override.
+   - **Pilot Merge in Time Trials (`[R]` → `[M]`):** From the Time Trials view, press `[R]` to open the roster/review list and `[M]` to merge duplicate entries for a pilot who reconnected under a different display name or UID.
+
+8. Race-night heartbeat and client staleness behavior:
 
    - While broadcasting to Firebase, `vd-cli` refreshes `/live/meta` with a heartbeat every **60 seconds** (`updatedAt` updated even during quiet periods between heats).
    - Web clients (`/live` and live `/overlay`) enforce a **3-minute (`180_000 ms`)** staleness timeout: if `meta.active` remains `true` without a fresh `updatedAt` for more than `180_000 ms`, the client automatically transitions to **Offline** and displays a heartbeat timeout notice until a fresh heartbeat arrives.
 
-8. After rehearsals or cancelled events, clear `/live` or remove test records from RTDB:
+9. After rehearsals or cancelled events, clear `/live` or remove test records from RTDB:
 
    ```bash
    vd-cli live clear
@@ -299,4 +305,4 @@ When running a live session or local replay, open `http://127.0.0.1:<PORT>/overl
 
    - Both `delete-race` and `delete-cup` prompt for interactive confirmation before deleting data from Firebase RTDB; pass `--yes` to confirm non-interactively.
 
-9. Local Firebase RTDB Emulator runs continue to use `VD_FIREBASE_AUTH=owner`.
+10. Local Firebase RTDB Emulator runs continue to use `VD_FIREBASE_AUTH=owner`.

@@ -1,6 +1,6 @@
 #![allow(missing_docs, clippy::indexing_slicing)]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
@@ -191,6 +191,7 @@ fn sample_cup_config(cup_id: &str, title: &str) -> CupConfig {
         participation_points: 2,
         drop_worst_n_races: 1,
         time_trial_first_bonus: 1,
+        pilot_aliases: BTreeMap::new(),
     }
 }
 

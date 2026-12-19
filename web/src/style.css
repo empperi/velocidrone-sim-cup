@@ -836,6 +836,12 @@ th {
   border-color: rgba(244, 63, 94, 0.35);
 }
 
+.heat-chip.is-dq {
+  color: #fecdd3;
+  background: rgba(244, 63, 94, 0.22);
+  border-color: rgba(244, 63, 94, 0.65);
+}
+
 .tt-seed-tag {
   font-size: 0.78rem;
   color: var(--text-muted);

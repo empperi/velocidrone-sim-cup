@@ -4,12 +4,13 @@ use std::collections::BTreeMap;
 use std::error::Error;
 
 use vd_core::{
-    CoreError, HeatTracker, advance_bump_ups, apply_heat_results_to_final, build_event_result,
-    check_heat_roster, score_heat_pilots, seed_bump_up_bracket,
+    CoreError, HeatAdjustment, HeatTracker, adjust_heat_results, advance_bump_ups,
+    apply_heat_results_to_final, build_event_result, check_heat_roster, score_heat_pilots,
+    seed_bump_up_bracket,
 };
 use vd_types::{
-    ElapsedMicros, EventConfig, FinalBracketNode, FinalsConfig, PilotTelemetry, PilotUid,
-    RaceTimeMs, TimeTrialEntry, TimeTrialMetric, UnixMicros,
+    ElapsedMicros, EventConfig, FinalBracketNode, FinalIndex, FinalSlotOrigin, FinalsConfig,
+    PilotTelemetry, PilotUid, RaceTimeMs, TimeTrialEntry, TimeTrialMetric, UnixMicros,
 };
 
 fn make_entries(names: &[&str]) -> Vec<TimeTrialEntry> {
@@ -273,5 +274,268 @@ fn heat_results_and_overall_standings_track_fastest_race_lap_across_finals()
     assert_eq!(lap_of("Seed3"), Some(RaceTimeMs::from_millis(14_500)));
     assert_eq!(lap_of("Seed1"), Some(RaceTimeMs::from_millis(15_000)));
     assert_eq!(lap_of("Seed6"), None);
+    Ok(())
+}
+
+fn names_of(node: &FinalBracketNode) -> Vec<&str> {
+    node.standings
+        .iter()
+        .map(|s| s.pilot_name.as_str())
+        .collect()
+}
+
+fn heat_row<'a>(
+    node: &'a FinalBracketNode,
+    pilot: &str,
+    heat_number: u8,
+) -> Option<&'a vd_types::PilotHeatResult> {
+    node.standings
+        .iter()
+        .find(|s| s.pilot_name == pilot)
+        .and_then(|s| s.heat_results.iter().find(|r| r.heat_number == heat_number))
+}
+
+fn setup_b_final_bracket(heats_per_final: u8) -> Result<Vec<FinalBracketNode>, Box<dyn Error>> {
+    let entries = make_entries(&["Seed1", "Seed2", "Seed3", "Seed4", "Seed5", "Seed6"]);
+    let config = FinalsConfig {
+        target_group_size: 4,
+        heats_per_final,
+        ..FinalsConfig::default()
+    };
+    let mut bracket = seed_bump_up_bracket(&entries, &config)?;
+    let b_res = run_fast_b_final(&bracket[1], &config);
+    apply_heat_results_to_final(&mut bracket[1], &b_res, &config);
+    advance_bump_ups(&mut bracket, 1, &config);
+    Ok(bracket)
+}
+
+fn base_valid_b_adjustment() -> HeatAdjustment {
+    HeatAdjustment {
+        final_index: FinalIndex::from_index(1),
+        heat_number: 1,
+        ordered_pilots: vec![
+            "Seed3".to_owned(),
+            "Seed4".to_owned(),
+            "Seed5".to_owned(),
+            "Seed6".to_owned(),
+        ],
+        dq_pilots: vec![],
+        dns_pilots: vec![],
+        note: None,
+    }
+}
+
+fn assert_dq_preserves_telemetry(
+    row: &vd_types::PilotHeatResult,
+    orig: &vd_types::PilotHeatResult,
+) {
+    assert!(row.dq && !row.dns && row.position.is_none());
+    assert_eq!(row.points, 0);
+    assert_eq!(row.total_time_ms, orig.total_time_ms);
+    assert_eq!(row.laps_completed, orig.laps_completed);
+    assert_eq!(row.gate_reached, orig.gate_reached);
+    assert_eq!(row.best_lap_ms, orig.best_lap_ms);
+    assert_eq!(row.finished, orig.finished);
+    assert_eq!(row.adjustment_note.as_deref(), Some("missed gate 7"));
+}
+
+#[test]
+fn adjust_heat_results_reorders_dq_dns_and_preserves_telemetry() -> Result<(), Box<dyn Error>> {
+    let config = FinalsConfig {
+        target_group_size: 4,
+        heats_per_final: 2,
+        ..FinalsConfig::default()
+    };
+    let mut bracket = setup_b_final_bracket(2)?;
+    let orig_seed3 = heat_row(&bracket[1], "Seed3", 1)
+        .ok_or("missing Seed3")?
+        .clone();
+    let orig_seed4 = heat_row(&bracket[1], "Seed4", 1)
+        .ok_or("missing Seed4")?
+        .clone();
+    let adjustment = HeatAdjustment {
+        final_index: FinalIndex::from_index(1),
+        heat_number: 1,
+        ordered_pilots: vec!["Seed4".to_owned(), "Seed5".to_owned()],
+        dq_pilots: vec!["Seed3".to_owned()],
+        dns_pilots: vec!["Seed6".to_owned()],
+        note: Some("  missed gate 7  ".to_owned()),
+    };
+    adjust_heat_results(&mut bracket, &adjustment, &config)?;
+
+    let b_final = &bracket[1];
+    assert_dq_preserves_telemetry(heat_row(b_final, "Seed3", 1).ok_or("missing")?, &orig_seed3);
+    let s4 = heat_row(b_final, "Seed4", 1).ok_or("missing")?;
+    assert_eq!(
+        (s4.position, s4.points, s4.dq, s4.dns),
+        (Some(1), 10, false, false)
+    );
+    assert_eq!(
+        (s4.total_time_ms, s4.best_lap_ms),
+        (orig_seed4.total_time_ms, orig_seed4.best_lap_ms)
+    );
+    let s5 = heat_row(b_final, "Seed5", 1).ok_or("missing")?;
+    assert_eq!(
+        (s5.position, s5.points, s5.dq, s5.dns),
+        (Some(2), 8, false, false)
+    );
+    let s6 = heat_row(b_final, "Seed6", 1).ok_or("missing")?;
+    assert_eq!(
+        (s6.position, s6.points, s6.dq, s6.dns),
+        (None, 0, false, true)
+    );
+    // Seed3 and Seed6 both have 0 points; tie-breaker orders Seed3 ahead of Seed6 by TT rank.
+    assert_eq!(names_of(b_final), vec!["Seed4", "Seed5", "Seed3", "Seed6"]);
+    Ok(())
+}
+
+#[test]
+fn adjust_heat_results_refreshes_bump_ups_without_duplicates_and_trims_blank_note()
+-> Result<(), Box<dyn Error>> {
+    let config = FinalsConfig {
+        target_group_size: 4,
+        heats_per_final: 1,
+        ..FinalsConfig::default()
+    };
+    let mut bracket = setup_b_final_bracket(1)?;
+    assert_eq!(
+        names_of(&bracket[0]),
+        vec!["Seed1", "Seed2", "Seed3", "Seed4"]
+    );
+
+    let adjustment = HeatAdjustment {
+        final_index: FinalIndex::from_index(1),
+        heat_number: 1,
+        ordered_pilots: vec!["Seed5".to_owned(), "Seed4".to_owned(), "Seed6".to_owned()],
+        dq_pilots: vec!["Seed3".to_owned()],
+        dns_pilots: vec![],
+        note: Some("   ".to_owned()),
+    };
+    adjust_heat_results(&mut bracket, &adjustment, &config)?;
+
+    assert_eq!(
+        names_of(&bracket[1]),
+        vec!["Seed5", "Seed4", "Seed6", "Seed3"]
+    );
+    assert_eq!(
+        heat_row(&bracket[1], "Seed3", 1)
+            .ok_or("missing")?
+            .adjustment_note,
+        None
+    );
+    let bump_ups: Vec<&str> = bracket[0]
+        .standings
+        .iter()
+        .filter(|s| s.origin == FinalSlotOrigin::BumpUp)
+        .map(|s| s.pilot_name.as_str())
+        .collect();
+    assert_eq!(bump_ups, vec!["Seed4", "Seed5"]);
+    assert_eq!(
+        names_of(&bracket[0]),
+        vec!["Seed1", "Seed2", "Seed4", "Seed5"]
+    );
+    Ok(())
+}
+
+#[test]
+fn adjust_heat_results_rejects_invalid_target_heat_and_downstream_lock()
+-> Result<(), Box<dyn Error>> {
+    let config = FinalsConfig {
+        target_group_size: 4,
+        heats_per_final: 1,
+        ..FinalsConfig::default()
+    };
+    let mut bracket = setup_b_final_bracket(1)?;
+    let valid = base_valid_b_adjustment();
+
+    let bad_index = HeatAdjustment {
+        final_index: FinalIndex::from_index(5),
+        ..valid.clone()
+    };
+    assert_eq!(
+        adjust_heat_results(&mut bracket, &bad_index, &config),
+        Err(CoreError::InvalidFinalIndex(FinalIndex::from_index(5)))
+    );
+    let heat_zero = HeatAdjustment {
+        heat_number: 0,
+        ..valid.clone()
+    };
+    assert_eq!(
+        adjust_heat_results(&mut bracket, &heat_zero, &config),
+        Err(CoreError::InvalidHeatNumber {
+            heat_number: 0,
+            max_completed: 1
+        })
+    );
+    let heat_two = HeatAdjustment {
+        heat_number: 2,
+        ..valid.clone()
+    };
+    assert_eq!(
+        adjust_heat_results(&mut bracket, &heat_two, &config),
+        Err(CoreError::InvalidHeatNumber {
+            heat_number: 2,
+            max_completed: 1
+        })
+    );
+
+    let a_res = run_fast_a_final(&bracket[0], &config);
+    apply_heat_results_to_final(&mut bracket[0], &a_res, &config);
+    assert_eq!(
+        adjust_heat_results(&mut bracket, &valid, &config),
+        Err(CoreError::DownstreamFinalLocked {
+            target: FinalIndex::from_index(1),
+            higher: FinalIndex::from_index(0),
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn adjust_heat_results_rejects_invalid_partitions() -> Result<(), Box<dyn Error>> {
+    let config = FinalsConfig {
+        target_group_size: 4,
+        heats_per_final: 1,
+        ..FinalsConfig::default()
+    };
+    let mut bracket = setup_b_final_bracket(1)?;
+    let valid = base_valid_b_adjustment();
+
+    let invalid_cases = [
+        HeatAdjustment {
+            ordered_pilots: vec![
+                "Seed3".to_owned(),
+                "Seed3".to_owned(),
+                "Seed4".to_owned(),
+                "Seed5".to_owned(),
+            ],
+            ..valid.clone()
+        },
+        HeatAdjustment {
+            ordered_pilots: vec!["Seed3".to_owned(), "Seed4".to_owned(), "Seed5".to_owned()],
+            dq_pilots: vec!["Seed3".to_owned()],
+            dns_pilots: vec!["Seed6".to_owned()],
+            ..valid.clone()
+        },
+        HeatAdjustment {
+            ordered_pilots: vec!["Seed3".to_owned(), "Seed4".to_owned(), "Seed5".to_owned()],
+            ..valid.clone()
+        },
+        HeatAdjustment {
+            ordered_pilots: vec![
+                "Seed3".to_owned(),
+                "Seed4".to_owned(),
+                "Seed5".to_owned(),
+                "Ghost".to_owned(),
+            ],
+            ..valid
+        },
+    ];
+    for case in &invalid_cases {
+        assert!(matches!(
+            adjust_heat_results(&mut bracket, case, &config),
+            Err(CoreError::InvalidHeatAdjustment(_))
+        ));
+    }
     Ok(())
 }

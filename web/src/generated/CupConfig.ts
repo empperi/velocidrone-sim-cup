@@ -27,4 +27,8 @@ dropWorstNRaces: number,
 /**
  * Bonus Cup points awarded to the overall Time Trial `#1` qualifier.
  */
-timeTrialFirstBonus: number, };
+timeTrialFirstBonus: number, 
+/**
+ * Optional map of alias keys (case-insensitive pilot name or `"uid:<id>"`) to canonical display names.
+ */
+pilotAliases: { [key in string]?: string }, };

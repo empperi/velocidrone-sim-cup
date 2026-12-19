@@ -9,13 +9,14 @@ use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
 use vd_cli::{
-    ActiveModal, ConnectionStatus, PendingAction, SessionSnapshot, TuiAction, TuiRenderModel,
-    TuiUiState, handle_key_event, hotkey_hints, render_tui,
+    ActiveModal, ConnectionStatus, HeatEditOutcome, HeatEditRow, PendingAction, SessionSnapshot,
+    TuiAction, TuiRenderModel, TuiUiState, build_heat_editor_rows, handle_key_event, hotkey_hints,
+    render_tui,
 };
 use vd_core::{DirectorCommand, EventState, HeatLifecycle, apply_command, apply_protocol_event};
 use vd_types::{
-    DirectorAlert, EventConfig, EventPhase, FinalsConfig, PilotTelemetry, PilotUid, RaceAction,
-    RaceTimeMs, UnixMicros, VelocidroneEvent,
+    DirectorAlert, EventConfig, EventPhase, FinalIndex, FinalsConfig, PilotTelemetry, PilotUid,
+    RaceAction, RaceTimeMs, UnixMicros, VelocidroneEvent,
 };
 
 fn key_press(code: KeyCode) -> KeyEvent {
@@ -401,13 +402,19 @@ fn time_trials_pilot_manager_removes_selected_pilot() -> anyhow::Result<()> {
     let (ui_mgr, _) = handle_key_event(TuiUiState::default(), &tt, key_press(KeyCode::Char('r')));
     assert_eq!(
         ui_mgr.modal,
-        Some(ActiveModal::PilotManager { selected: 0 })
+        Some(ActiveModal::PilotManager {
+            selected: 0,
+            merge_source: None,
+        })
     );
 
     let (ui_down, _) = handle_key_event(ui_mgr, &tt, key_press(KeyCode::Down));
     assert_eq!(
         ui_down.modal,
-        Some(ActiveModal::PilotManager { selected: 1 })
+        Some(ActiveModal::PilotManager {
+            selected: 1,
+            merge_source: None,
+        })
     );
 
     let (ui_removed, remove_action) = handle_key_event(ui_down, &tt, key_press(KeyCode::Delete));
@@ -1207,4 +1214,392 @@ fn assert_all_finals_complete_styles(buffer: &Buffer) {
     assert!(p_cells[..5].iter().all(|cell| cell.bg == Color::Green
         && cell.fg == Color::Black
         && cell.modifier.contains(Modifier::BOLD)));
+}
+
+fn finals_state_with_two_completed_heats() -> anyhow::Result<EventState> {
+    let tt = state_in_time_trials_with_pilots(4)?;
+    let (preview, _) = apply_command(
+        tt,
+        UnixMicros::from_micros(4_000_000),
+        DirectorCommand::CloseTimeTrials,
+    )?;
+    let (preview, _) = apply_command(
+        preview,
+        UnixMicros::from_micros(4_500_000),
+        DirectorCommand::SetHeatsPerFinal { heats_per_final: 3 },
+    )?;
+    let (state, _) = apply_command(
+        preview,
+        UnixMicros::from_micros(5_000_000),
+        DirectorCommand::ConfirmBracket,
+    )?;
+    // Heat 1: Alpha, Bravo, Charlie, Delta
+    let state = feed_heat_and_finish(
+        state,
+        6_000_000,
+        &[
+            ("Alpha", 1, 3, 30_000),
+            ("Bravo", 2, 3, 31_000),
+            ("Charlie", 3, 3, 32_000),
+            ("Delta", 4, 3, 33_000),
+        ],
+    );
+    let state = commit_at(state, 7_000_000)?;
+    // Heat 2: Delta, Charlie, Bravo (Alpha DNS)
+    let state = feed_heat_and_finish(
+        state,
+        8_000_000,
+        &[
+            ("Delta", 4, 3, 29_000),
+            ("Charlie", 3, 3, 30_500),
+            ("Bravo", 2, 3, 31_500),
+        ],
+    );
+    let (state, _) = apply_command(
+        state,
+        UnixMicros::from_micros(9_000_000),
+        DirectorCommand::ForceCommitHeat,
+    )?;
+    Ok(state)
+}
+
+fn sample_heat_2_rows() -> Vec<HeatEditRow> {
+    vec![
+        HeatEditRow {
+            pilot_name: "Delta".to_owned(),
+            outcome: HeatEditOutcome::Active,
+        },
+        HeatEditRow {
+            pilot_name: "Charlie".to_owned(),
+            outcome: HeatEditOutcome::Active,
+        },
+        HeatEditRow {
+            pilot_name: "Bravo".to_owned(),
+            outcome: HeatEditOutcome::Active,
+        },
+        HeatEditRow {
+            pilot_name: "Alpha".to_owned(),
+            outcome: HeatEditOutcome::Dns,
+        },
+    ]
+}
+
+fn expected_editor_modal(heat_number: u8, rows: Vec<HeatEditRow>) -> ActiveModal {
+    ActiveModal::HeatEditor {
+        final_index: FinalIndex::from_index(0),
+        heat_number,
+        rows,
+        selected: 0,
+    }
+}
+
+#[test]
+fn finals_heat_editor_open_guards_and_switches_heats() -> anyhow::Result<()> {
+    let tt = state_in_time_trials_with_pilots(4)?;
+    let (preview, _) = apply_command(
+        tt,
+        UnixMicros::from_micros(4_000_000),
+        DirectorCommand::CloseTimeTrials,
+    )?;
+    let (finals_empty, _) = apply_command(
+        preview,
+        UnixMicros::from_micros(5_000_000),
+        DirectorCommand::ConfirmBracket,
+    )?;
+
+    let (ui_empty, action_empty) = handle_key_event(
+        TuiUiState::default(),
+        &finals_empty,
+        key_press(KeyCode::Char('e')),
+    );
+    assert_eq!(ui_empty.modal, None);
+    assert_eq!(action_empty, TuiAction::None);
+    assert_eq!(
+        ui_empty.status_banner.as_deref(),
+        Some("No completed heats to edit yet")
+    );
+
+    let state = finals_state_with_two_completed_heats()?;
+    let (ui_open, _) =
+        handle_key_event(TuiUiState::default(), &state, key_press(KeyCode::Char('e')));
+    assert_eq!(
+        ui_open.modal,
+        Some(expected_editor_modal(2, sample_heat_2_rows()))
+    );
+
+    let (ui_h1, _) = handle_key_event(ui_open, &state, key_press(KeyCode::Left));
+    assert_eq!(
+        ui_h1.modal,
+        Some(expected_editor_modal(
+            1,
+            build_heat_editor_rows(&state.finals[0], 1)
+        ))
+    );
+
+    let (ui_h1_clamped, _) = handle_key_event(ui_h1, &state, key_press(KeyCode::Left));
+    let (ui_h2_again, _) = handle_key_event(ui_h1_clamped, &state, key_press(KeyCode::Right));
+    assert_eq!(
+        ui_h2_again.modal,
+        Some(expected_editor_modal(
+            2,
+            build_heat_editor_rows(&state.finals[0], 2)
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn finals_heat_editor_reorder_toggle_commit_and_cancel() -> anyhow::Result<()> {
+    let state = finals_state_with_two_completed_heats()?;
+    let (ui, _) = handle_key_event(TuiUiState::default(), &state, key_press(KeyCode::Char('e')));
+    // Switch to Heat 1: Alpha, Bravo, Charlie, Delta.
+    let (ui, _) = handle_key_event(ui, &state, key_press(KeyCode::Left));
+    // Move Alpha down via [I] -> Bravo, Alpha, Charlie, Delta (selected=1).
+    let (ui, _) = handle_key_event(ui, &state, key_press(KeyCode::Char('i')));
+    // Move Alpha down via [j] -> Bravo, Charlie, Alpha, Delta (selected=2).
+    let (ui, _) = handle_key_event(ui, &state, key_press(KeyCode::Char('j')));
+    // Move Alpha back up via [u] -> Bravo, Alpha, Charlie, Delta (selected=1).
+    let (ui, _) = handle_key_event(ui, &state, key_press(KeyCode::Char('u')));
+    // Move Alpha back up via [K] -> Alpha, Bravo, Charlie, Delta (selected=0).
+    let (ui, _) = handle_key_event(ui, &state, key_press(KeyCode::Char('K')));
+    // Select Charlie (idx 2) and mark DQ via [X].
+    let (ui, _) = handle_key_event(ui, &state, key_press(KeyCode::Down));
+    let (ui, _) = handle_key_event(ui, &state, key_press(KeyCode::Down));
+    let (ui, _) = handle_key_event(ui, &state, key_press(KeyCode::Char('x')));
+    // Re-select Delta (idx 2 after regroup: Alpha, Bravo, Delta, Charlie[DQ]) and mark DNS via [N].
+    let (ui, _) = handle_key_event(ui, &state, key_press(KeyCode::Up));
+    let (ui, _) = handle_key_event(ui, &state, key_press(KeyCode::Char('n')));
+
+    // Cancel path leaves no dispatch action.
+    let (cancelled_ui, cancel_action) =
+        handle_key_event(ui.clone(), &state, key_press(KeyCode::Esc));
+    assert_eq!(cancelled_ui.modal, None);
+    assert_eq!(cancel_action, TuiAction::None);
+
+    let (saved_ui, save_action) = handle_key_event(ui, &state, key_press(KeyCode::Enter));
+    assert_eq!(saved_ui.modal, None);
+    assert_eq!(
+        saved_ui.status_banner.as_deref(),
+        Some("Updated heat #1 results")
+    );
+    assert_eq!(
+        save_action,
+        TuiAction::Dispatch(DirectorCommand::AdjustHeatResults {
+            final_index: FinalIndex::from_index(0),
+            heat_number: 1,
+            ordered_pilots: vec!["Alpha".to_owned(), "Bravo".to_owned()],
+            dq_pilots: vec!["Charlie".to_owned()],
+            dns_pilots: vec!["Delta".to_owned()],
+            note: Some("Manual RD adjustment".to_owned()),
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn build_heat_editor_rows_groups_active_dq_dns_and_defaults_missing_to_dns() -> anyhow::Result<()> {
+    let mut state = finals_state_with_two_completed_heats()?;
+    let node = &mut state.finals[0];
+    // Mark Bravo as DQ in heat 1, and drop Delta's heat 1 result so it defaults to DNS.
+    if let Some(bravo) = node.standings.iter_mut().find(|s| s.pilot_name == "Bravo") {
+        for res in &mut bravo.heat_results {
+            if res.heat_number == 1 {
+                res.dq = true;
+                res.position = None;
+            }
+        }
+    }
+    if let Some(delta) = node.standings.iter_mut().find(|s| s.pilot_name == "Delta") {
+        delta.heat_results.retain(|r| r.heat_number != 1);
+    }
+
+    let rows = build_heat_editor_rows(node, 1);
+    assert_eq!(
+        rows,
+        vec![
+            HeatEditRow {
+                pilot_name: "Alpha".to_owned(),
+                outcome: HeatEditOutcome::Active,
+            },
+            HeatEditRow {
+                pilot_name: "Charlie".to_owned(),
+                outcome: HeatEditOutcome::Active,
+            },
+            HeatEditRow {
+                pilot_name: "Bravo".to_owned(),
+                outcome: HeatEditOutcome::Dq,
+            },
+            HeatEditRow {
+                pilot_name: "Delta".to_owned(),
+                outcome: HeatEditOutcome::Dns,
+            },
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn render_tui_heat_editor_displays_header_tags_points_and_legend() -> anyhow::Result<()> {
+    let state = finals_state_with_two_completed_heats()?;
+    let snapshot = SessionSnapshot {
+        state,
+        connection: ConnectionStatus::Connected("127.0.0.1:60003".to_owned()),
+        alerts: Vec::new(),
+        recent_logs: Vec::new(),
+        local_ws_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9000),
+        firebase_enabled: false,
+    };
+    let rows = vec![
+        HeatEditRow {
+            pilot_name: "Delta".to_owned(),
+            outcome: HeatEditOutcome::Active,
+        },
+        HeatEditRow {
+            pilot_name: "Charlie".to_owned(),
+            outcome: HeatEditOutcome::Active,
+        },
+        HeatEditRow {
+            pilot_name: "Bravo".to_owned(),
+            outcome: HeatEditOutcome::Dq,
+        },
+        HeatEditRow {
+            pilot_name: "Alpha".to_owned(),
+            outcome: HeatEditOutcome::Dns,
+        },
+    ];
+    let ui = TuiUiState {
+        modal: Some(expected_editor_modal(2, rows)),
+        ..TuiUiState::default()
+    };
+
+    let rendered = render_to_text(&snapshot, &ui)?;
+    let expected = [
+        "A-Final — Heat 2/2",
+        "#1",
+        "10 pts",
+        "#2",
+        "8 pts",
+        "DQ",
+        "DNS",
+        "0 pts",
+        "[<-/->] Heat",
+        "[X] DQ",
+        "[N] DNS",
+    ];
+    assert!(expected.iter().all(|needle| rendered.contains(needle)));
+    Ok(())
+}
+
+#[test]
+fn pilot_manager_merge_requires_at_least_two_pilots() -> anyhow::Result<()> {
+    let single = state_in_time_trials_with_pilots(1)?;
+    let (ui_single, _) = handle_key_event(
+        TuiUiState::default(),
+        &single,
+        key_press(KeyCode::Char('r')),
+    );
+    let (ui_guard, guard_act) = handle_key_event(ui_single, &single, key_press(KeyCode::Char('m')));
+    assert_eq!(guard_act, TuiAction::None);
+    assert_eq!(
+        ui_guard.status_banner.as_deref(),
+        Some("Need at least 2 pilots to merge")
+    );
+    assert_eq!(
+        ui_guard.modal,
+        Some(ActiveModal::PilotManager {
+            selected: 0,
+            merge_source: None,
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn pilot_manager_merge_flow_guards_dispatches_and_backs_out() -> anyhow::Result<()> {
+    let tt = state_in_time_trials_with_pilots(3)?;
+    let first = tt.time_trials[0].pilot_name.clone();
+    let second = tt.time_trials[1].pilot_name.clone();
+
+    let (ui_mgr, _) = handle_key_event(TuiUiState::default(), &tt, key_press(KeyCode::Char('r')));
+    let (ui_merge, _) = handle_key_event(ui_mgr, &tt, key_press(KeyCode::Char('m')));
+    assert_eq!(
+        ui_merge.modal,
+        Some(ActiveModal::PilotManager {
+            selected: 0,
+            merge_source: Some(first.clone()),
+        })
+    );
+
+    let (ui_same, same_act) = handle_key_event(ui_merge.clone(), &tt, key_press(KeyCode::Enter));
+    assert_eq!(same_act, TuiAction::None);
+    assert_eq!(
+        ui_same.status_banner.as_deref(),
+        Some("Select a different target pilot")
+    );
+
+    let (ui_back, back_act) = handle_key_event(ui_same, &tt, key_press(KeyCode::Esc));
+    assert_eq!(back_act, TuiAction::None);
+    assert_eq!(
+        ui_back.modal,
+        Some(ActiveModal::PilotManager {
+            selected: 0,
+            merge_source: None,
+        })
+    );
+
+    let (ui_target, _) = handle_key_event(ui_merge, &tt, key_press(KeyCode::Down));
+    let (ui_done, merge_act) = handle_key_event(ui_target, &tt, key_press(KeyCode::Enter));
+    assert_eq!(ui_done.modal, None);
+    assert_eq!(
+        merge_act,
+        TuiAction::Dispatch(DirectorCommand::RenamePilot {
+            from: first,
+            to: second,
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn render_tui_pilot_manager_shows_merge_hints_and_active_header() -> anyhow::Result<()> {
+    let tt = state_in_time_trials_with_pilots(3)?;
+    let source = tt.time_trials[0].pilot_name.clone();
+    let snapshot = SessionSnapshot {
+        state: tt,
+        connection: ConnectionStatus::Connected("127.0.0.1:60003".to_owned()),
+        alerts: Vec::new(),
+        recent_logs: Vec::new(),
+        local_ws_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9000),
+        firebase_enabled: false,
+    };
+
+    let browse_ui = TuiUiState {
+        modal: Some(ActiveModal::PilotManager {
+            selected: 0,
+            merge_source: None,
+        }),
+        ..TuiUiState::default()
+    };
+    let browse_text = render_to_text(&snapshot, &browse_ui)?;
+    assert!(browse_text.contains("[M] Merge"));
+
+    let merge_ui = TuiUiState {
+        modal: Some(ActiveModal::PilotManager {
+            selected: 1,
+            merge_source: Some(source.clone()),
+        }),
+        ..TuiUiState::default()
+    };
+    let merge_text = render_to_text(&snapshot, &merge_ui)?;
+    assert!(merge_text.contains(&format!(
+        "Merge '{source}' into target pilot — [Enter] Merge  [Esc] Back"
+    )));
+    assert!(merge_text.contains("[SRC]"));
+    Ok(())
+}
+
+#[test]
+fn hotkey_hints_include_pilots_and_edit_heat() {
+    assert!(hotkey_hints(EventPhase::TimeTrials).contains("[R] Pilots"));
+    assert!(hotkey_hints(EventPhase::FinalsRunning).contains("[E] Edit Heat"));
 }

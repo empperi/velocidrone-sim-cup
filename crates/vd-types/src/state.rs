@@ -124,6 +124,12 @@ pub struct PilotHeatResult {
     /// Fastest single completed lap recorded during this Finals heat, if any.
     #[serde(default)]
     pub best_lap_ms: Option<RaceTimeMs>,
+    /// Whether the pilot was disqualified (`DQ`) from this heat (`0` points).
+    #[serde(default)]
+    pub dq: bool,
+    /// Optional Race Director note explaining a manual heat result override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adjustment_note: Option<String>,
 }
 
 /// How a pilot entered a given Final bracket node.

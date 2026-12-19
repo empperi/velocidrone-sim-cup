@@ -42,4 +42,26 @@ pub enum CoreError {
     /// Attempted to finalize or advance an incomplete Final.
     #[error("Final `{0:?}` has not completed all scheduled heats")]
     FinalNotComplete(FinalIndex),
+    /// Referenced a Final index that does not exist in the current bracket.
+    #[error("invalid Final index `{0:?}`")]
+    InvalidFinalIndex(FinalIndex),
+    /// Referenced a heat number that has not been completed in the target Final.
+    #[error("invalid heat number `{heat_number}`; expected 1..={max_completed}")]
+    InvalidHeatNumber {
+        /// Requested `1`-based heat number.
+        heat_number: u8,
+        /// Number of heats currently committed in the Final.
+        max_completed: u8,
+    },
+    /// Attempted to modify a lower Final after a higher Final already has committed heats.
+    #[error("cannot adjust {target:?} after higher Final {higher:?} already has committed heats")]
+    DownstreamFinalLocked {
+        /// Lower Final the caller attempted to adjust.
+        target: FinalIndex,
+        /// Higher Final that already has `heats_completed > 0`.
+        higher: FinalIndex,
+    },
+    /// Manual heat result override did not provide an exact partition of the Final's roster.
+    #[error("invalid heat adjustment: {0}")]
+    InvalidHeatAdjustment(String),
 }

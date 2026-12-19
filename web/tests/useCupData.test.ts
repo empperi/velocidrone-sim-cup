@@ -34,6 +34,7 @@ function makeDataset(cupId: string, title: string): LoadedCupDataset {
     participationPoints: 2,
     dropWorstNRaces: 0,
     timeTrialFirstBonus: 1,
+    pilotAliases: {},
   };
   return {
     cupId,

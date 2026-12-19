@@ -10,8 +10,8 @@ use vd_core::{
 };
 use vd_protocol::{CaptureReadItem, CaptureReader, parse_capture_event};
 use vd_types::{
-    DirectorAlert, EventConfig, EventPhase, FinalsConfig, PilotTelemetry, PilotUid, RaceAction,
-    RaceTimeMs, TimeTrialMetric, UnixMicros, VelocidroneEvent,
+    DirectorAlert, EventConfig, EventPhase, FinalIndex, FinalsConfig, PilotTelemetry, PilotUid,
+    RaceAction, RaceTimeMs, TimeTrialMetric, UnixMicros, VelocidroneEvent,
 };
 
 const SOLO_ABORT_FIXTURE: &str = concat!(
@@ -634,5 +634,73 @@ fn completing_a_final_clears_active_final_and_live_heat_before_finalize()
             .diffs
             .contains(&StateDiff::ActiveHeatUpdated(None))
     );
+    Ok(())
+}
+
+fn sample_adjust_b_command() -> DirectorCommand {
+    DirectorCommand::AdjustHeatResults {
+        final_index: FinalIndex::from_index(1),
+        heat_number: 1,
+        ordered_pilots: vec!["P5".to_owned(), "P4".to_owned(), "P6".to_owned()],
+        dq_pilots: vec!["P3".to_owned()],
+        dns_pilots: vec![],
+        note: Some("cut track".to_owned()),
+    }
+}
+
+#[test]
+fn adjust_heat_results_command_enforces_phase_emits_diffs_and_locks_downstream()
+-> Result<(), Box<dyn Error>> {
+    let t0 = UnixMicros::from_micros(1_000);
+    let adjust_b = sample_adjust_b_command();
+    assert!(matches!(
+        apply_command(EventState::new(sample_config(), t0), t0, adjust_b.clone()),
+        Err(CoreError::InvalidPhaseTransition {
+            from: EventPhase::LobbySetup,
+            action: "AdjustHeatResults"
+        })
+    ));
+
+    let state = run_b_final_with_mismatch(setup_finals_six_pilots()?)?;
+    let (adjusted, adj_out) =
+        apply_command(state, UnixMicros::from_micros(64_000), adjust_b.clone())?;
+    assert!(adj_out.diffs.contains(&StateDiff::BracketUpdated));
+    assert!(adj_out.diffs.contains(&StateDiff::CheckpointRequired));
+    let a_names: Vec<&str> = adjusted.finals[0]
+        .standings
+        .iter()
+        .map(|s| s.pilot_name.as_str())
+        .collect();
+    assert_eq!(a_names, vec!["P1", "P2", "P4", "P5"]);
+
+    let a_snap = BTreeMap::from([
+        ("P1".to_owned(), tel(1, 3, 57, 58_000, true, 1)),
+        ("P2".to_owned(), tel(2, 3, 57, 59_000, true, 2)),
+        ("P4".to_owned(), tel(3, 3, 57, 60_000, true, 4)),
+        ("P5".to_owned(), tel(4, 3, 57, 61_000, true, 5)),
+    ]);
+    let (s, _) = finish_heat_with_snapshot(adjusted, 70_000, a_snap);
+    let (s, _) = apply_command(
+        s,
+        UnixMicros::from_micros(72_000),
+        DirectorCommand::CommitHeat,
+    )?;
+    assert!(matches!(
+        apply_command(s.clone(), UnixMicros::from_micros(72_500), adjust_b.clone()),
+        Err(CoreError::DownstreamFinalLocked { .. })
+    ));
+
+    let (done, _) = apply_command(
+        s,
+        UnixMicros::from_micros(73_000),
+        DirectorCommand::FinalizeEvent,
+    )?;
+    assert!(matches!(
+        apply_command(done, UnixMicros::from_micros(74_000), adjust_b),
+        Err(CoreError::InvalidPhaseTransition {
+            from: EventPhase::EventCompleted,
+            action: "AdjustHeatResults"
+        })
+    ));
     Ok(())
 }

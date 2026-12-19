@@ -4,8 +4,8 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use vd_types::{
-    EventConfig, EventResult, FinalBracketNode, FinalPilotStanding, FinalSlotOrigin, FinalsConfig,
-    OverallStanding, PilotHeatResult, TimeTrialEntry, UnixMicros,
+    EventConfig, EventResult, FinalBracketNode, FinalIndex, FinalPilotStanding, FinalSlotOrigin,
+    FinalsConfig, OverallStanding, PilotHeatResult, TimeTrialEntry, UnixMicros,
 };
 
 use crate::error::CoreError;
@@ -127,6 +127,8 @@ fn build_active_heat_result(
         finished: pilot.finished,
         dns: false,
         best_lap_ms: pilot.completed_laps.iter().copied().min(),
+        dq: false,
+        adjustment_note: None,
     }
 }
 
@@ -141,6 +143,8 @@ const fn build_dns_heat_result(heat_number: u8) -> PilotHeatResult {
         finished: false,
         dns: true,
         best_lap_ms: None,
+        dq: false,
+        adjustment_note: None,
     }
 }
 
@@ -308,4 +312,227 @@ fn update_best_lap(
         .entry(pilot_name.to_owned())
         .and_modify(|existing| *existing = (*existing).min(lap_ms))
         .or_insert(lap_ms);
+}
+
+/// Payload describing an atomic Race Director override for a committed Finals heat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeatAdjustment {
+    /// Zero-based Final index (`0` = `A-Final`).
+    pub final_index: FinalIndex,
+    /// `1`-based heat number within the Final (`1..=heats_completed`).
+    pub heat_number: u8,
+    /// Ranked active (non-DQ, non-DNS) pilot names from 1st place downward.
+    pub ordered_pilots: Vec<String>,
+    /// Disqualified pilot names (`0` points, `dq: true`, `dns: false`).
+    pub dq_pilots: Vec<String>,
+    /// Did-not-start pilot names (`0` points, `dns: true`, `dq: false`).
+    pub dns_pilots: Vec<String>,
+    /// Optional Race Director note explaining the override.
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AdjustedOutcome {
+    Ranked { position: u32, points: u32 },
+    Dq,
+    Dns,
+}
+
+/// Atomically overrides finishing order, `DQ`, and `DNS` flags for a committed Finals heat.
+///
+/// Validates Final index, committed heat range, downstream Final lock, and exact roster
+/// partitioning before mutating `finals`. Recorded telemetry is preserved on each pilot's
+/// heat row, standings are recomputed, and if the Final is complete its bump-up promotions
+/// in the next higher Final are refreshed without duplicates.
+pub fn adjust_heat_results(
+    finals: &mut [FinalBracketNode],
+    adjustment: &HeatAdjustment,
+    config: &FinalsConfig,
+) -> Result<(), CoreError> {
+    let final_idx = usize::from(adjustment.final_index.as_u8());
+    let node = finals
+        .get(final_idx)
+        .ok_or(CoreError::InvalidFinalIndex(adjustment.final_index))?;
+    ensure_heat_in_range(adjustment.heat_number, node.heats_completed)?;
+    ensure_no_downstream_final_locked(finals, final_idx, adjustment.final_index)?;
+    validate_adjustment_partition(node, adjustment)?;
+
+    let reason = normalize_adjustment_note(adjustment.note.as_deref());
+    let outcomes = build_adjustment_assignments(adjustment, &config.points_table);
+    let target = finals
+        .get_mut(final_idx)
+        .ok_or(CoreError::InvalidFinalIndex(adjustment.final_index))?;
+    apply_adjustments_to_node(target, adjustment.heat_number, &outcomes, reason.as_deref());
+    recompute_final_standings(target, config);
+
+    let should_refresh = target.completed && final_idx > 0;
+    if should_refresh {
+        refresh_upper_final_bump_ups(finals, final_idx, config);
+    }
+    Ok(())
+}
+
+fn ensure_heat_in_range(heat_number: u8, max_completed: u8) -> Result<(), CoreError> {
+    if heat_number == 0 || heat_number > max_completed {
+        return Err(CoreError::InvalidHeatNumber {
+            heat_number,
+            max_completed,
+        });
+    }
+    Ok(())
+}
+
+fn ensure_no_downstream_final_locked(
+    finals: &[FinalBracketNode],
+    final_idx: usize,
+    target: FinalIndex,
+) -> Result<(), CoreError> {
+    let locked = finals
+        .iter()
+        .take(final_idx)
+        .find(|node| node.heats_completed > 0);
+    let Some(higher) = locked else {
+        return Ok(());
+    };
+    Err(CoreError::DownstreamFinalLocked {
+        target,
+        higher: higher.final_index,
+    })
+}
+
+fn validate_adjustment_partition(
+    node: &FinalBracketNode,
+    adjustment: &HeatAdjustment,
+) -> Result<(), CoreError> {
+    let assigned: BTreeSet<&str> = node
+        .standings
+        .iter()
+        .map(|s| s.pilot_name.as_str())
+        .collect();
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    adjustment
+        .ordered_pilots
+        .iter()
+        .chain(adjustment.dq_pilots.iter())
+        .chain(adjustment.dns_pilots.iter())
+        .try_for_each(|name| insert_unique_assigned_pilot(&assigned, &mut seen, name))?;
+
+    let missing: Vec<&str> = assigned.difference(&seen).copied().collect();
+    if !missing.is_empty() {
+        return Err(CoreError::InvalidHeatAdjustment(format!(
+            "missing assigned pilot(s): {}",
+            missing.join(", ")
+        )));
+    }
+    Ok(())
+}
+
+fn insert_unique_assigned_pilot<'a>(
+    assigned: &BTreeSet<&str>,
+    seen: &mut BTreeSet<&'a str>,
+    name: &'a str,
+) -> Result<(), CoreError> {
+    if !assigned.contains(name) {
+        return Err(CoreError::InvalidHeatAdjustment(format!(
+            "unknown pilot `{name}`"
+        )));
+    }
+    if !seen.insert(name) {
+        return Err(CoreError::InvalidHeatAdjustment(format!(
+            "duplicate pilot `{name}`"
+        )));
+    }
+    Ok(())
+}
+
+fn normalize_adjustment_note(note: Option<&str>) -> Option<String> {
+    note.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn build_adjustment_assignments<'a>(
+    adjustment: &'a HeatAdjustment,
+    points_table: &[u32],
+) -> BTreeMap<&'a str, AdjustedOutcome> {
+    let ranked = adjustment
+        .ordered_pilots
+        .iter()
+        .enumerate()
+        .map(|(idx, name)| {
+            let outcome = AdjustedOutcome::Ranked {
+                position: u32::try_from(idx + 1).unwrap_or(u32::MAX),
+                points: points_table.get(idx).copied().unwrap_or(0),
+            };
+            (name.as_str(), outcome)
+        });
+    let dq = adjustment
+        .dq_pilots
+        .iter()
+        .map(|name| (name.as_str(), AdjustedOutcome::Dq));
+    let dns = adjustment
+        .dns_pilots
+        .iter()
+        .map(|name| (name.as_str(), AdjustedOutcome::Dns));
+    ranked.chain(dq).chain(dns).collect()
+}
+
+fn apply_adjustments_to_node(
+    node: &mut FinalBracketNode,
+    heat_number: u8,
+    outcomes: &BTreeMap<&str, AdjustedOutcome>,
+    reason: Option<&str>,
+) {
+    node.standings
+        .iter_mut()
+        .filter_map(|standing| {
+            let &outcome = outcomes.get(standing.pilot_name.as_str())?;
+            let row = standing
+                .heat_results
+                .iter_mut()
+                .find(|r| r.heat_number == heat_number)?;
+            Some((row, outcome))
+        })
+        .for_each(|(row, outcome)| overwrite_heat_result(row, outcome, reason));
+}
+
+fn overwrite_heat_result(
+    row: &mut PilotHeatResult,
+    outcome: AdjustedOutcome,
+    reason: Option<&str>,
+) {
+    match outcome {
+        AdjustedOutcome::Ranked { position, points } => {
+            row.position = Some(position);
+            row.points = points;
+            row.dq = false;
+            row.dns = false;
+        }
+        AdjustedOutcome::Dq => {
+            row.position = None;
+            row.points = 0;
+            row.dq = true;
+            row.dns = false;
+        }
+        AdjustedOutcome::Dns => {
+            row.position = None;
+            row.points = 0;
+            row.dq = false;
+            row.dns = true;
+        }
+    }
+    row.adjustment_note = reason.map(str::to_owned);
+}
+
+fn refresh_upper_final_bump_ups(
+    finals: &mut [FinalBracketNode],
+    final_idx: usize,
+    config: &FinalsConfig,
+) {
+    if let Some(upper) = finals.get_mut(final_idx - 1) {
+        upper
+            .standings
+            .retain(|s| s.origin != FinalSlotOrigin::BumpUp);
+    }
+    advance_bump_ups(finals, final_idx, config);
 }

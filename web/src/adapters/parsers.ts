@@ -42,6 +42,20 @@ function parseOptionalNullableLapMs(value: unknown): number | null | undefined {
   return isNullableNumber(value) ? value : undefined;
 }
 
+function parseOptionalBoolean(value: unknown): boolean | null {
+  if (value === undefined) {
+    return false;
+  }
+  return typeof value === 'boolean' ? value : null;
+}
+
+function parseOptionalNullableString(value: unknown): string | null | undefined {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  return typeof value === 'string' ? value : undefined;
+}
+
 function parseEventPhase(value: unknown): EventPhase | null {
   if (typeof value !== 'string') {
     return null;
@@ -170,17 +184,25 @@ function parseHeatOptionalTimes(
   };
 }
 
-function parsePilotHeatResult(value: unknown): PilotHeatResult | null {
-  if (!isRecord(value)) {
+function parseHeatOverrides(
+  value: Record<string, unknown>,
+): Pick<PilotHeatResult, 'dq' | 'adjustmentNote'> | null {
+  const dq = parseOptionalBoolean(value.dq);
+  const adjustmentNote = parseOptionalNullableString(value.adjustmentNote);
+  if (dq === null || adjustmentNote === undefined) {
     return null;
   }
-  const optional = parseHeatOptionalTimes(value);
+  return { dq, adjustmentNote };
+}
+
+function parseHeatScalars(
+  value: Record<string, unknown>,
+): Pick<PilotHeatResult, 'heatNumber' | 'points' | 'lapsCompleted' | 'gateReached'> | null {
   if (
     !isFiniteNumber(value.heatNumber) ||
     !isFiniteNumber(value.points) ||
     !isFiniteNumber(value.lapsCompleted) ||
-    !isFiniteNumber(value.gateReached) ||
-    optional === null
+    !isFiniteNumber(value.gateReached)
   ) {
     return null;
   }
@@ -189,7 +211,23 @@ function parsePilotHeatResult(value: unknown): PilotHeatResult | null {
     points: value.points,
     lapsCompleted: value.lapsCompleted,
     gateReached: value.gateReached,
+  };
+}
+
+function parsePilotHeatResult(value: unknown): PilotHeatResult | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const scalars = parseHeatScalars(value);
+  const optional = parseHeatOptionalTimes(value);
+  const overrides = parseHeatOverrides(value);
+  if (scalars === null || optional === null || overrides === null) {
+    return null;
+  }
+  return {
+    ...scalars,
     ...optional,
+    ...overrides,
   };
 }
 
@@ -578,7 +616,7 @@ export function parseEventResult(value: unknown): EventResult | null {
 
 function parseCupConfigScalars(
   value: Record<string, unknown>,
-): Omit<CupConfig, 'pointsByOverallRank'> | null {
+): Omit<CupConfig, 'pointsByOverallRank' | 'pilotAliases'> | null {
   if (
     typeof value.cupId !== 'string' ||
     value.cupId.length === 0 ||
@@ -598,6 +636,26 @@ function parseCupConfigScalars(
   };
 }
 
+function parsePilotAliases(value: unknown): CupConfig['pilotAliases'] | null {
+  if (value === undefined || value === null) {
+    return {};
+  }
+  if (!isRecord(value)) {
+    return null;
+  }
+  const entries = Object.entries(value);
+  const hasInvalidValue = entries.some(
+    ([, target]) => target !== undefined && typeof target !== 'string',
+  );
+  if (hasInvalidValue) {
+    return null;
+  }
+  const validEntries = entries.filter(
+    (entry): entry is [string, string] => typeof entry[1] === 'string',
+  );
+  return Object.fromEntries(validEntries);
+}
+
 /**
  * Parses and validates an untrusted JSON object as {@link CupConfig}.
  */
@@ -609,11 +667,13 @@ export function parseCupConfig(value: unknown): CupConfig | null {
   const pointsByOverallRank = parseArray(value.pointsByOverallRank, (item) =>
     isFiniteNumber(item) ? item : null,
   );
-  if (scalars === null || pointsByOverallRank === null) {
+  const pilotAliases = parsePilotAliases(value.pilotAliases);
+  if (scalars === null || pointsByOverallRank === null || pilotAliases === null) {
     return null;
   }
   return {
     ...scalars,
     pointsByOverallRank,
+    pilotAliases,
   };
 }

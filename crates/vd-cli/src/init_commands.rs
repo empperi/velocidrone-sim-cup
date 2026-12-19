@@ -1,5 +1,6 @@
 //! Pure starter template renderers and command runner for `vd-cli init`.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -55,6 +56,7 @@ pub fn render_starter_cup_config_json(cup_id: &str, cup_title: &str) -> anyhow::
         participation_points: 2,
         drop_worst_n_races: 1,
         time_trial_first_bonus: 1,
+        pilot_aliases: BTreeMap::new(),
     };
     let mut json =
         serde_json::to_string_pretty(&config).context("failed to serialize starter cup config")?;

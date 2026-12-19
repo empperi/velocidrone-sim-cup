@@ -40,4 +40,12 @@ dns: boolean,
 /**
  * Fastest single completed lap recorded during this Finals heat, if any.
  */
-bestLapMs: RaceTimeMs | null, };
+bestLapMs: RaceTimeMs | null, 
+/**
+ * Whether the pilot was disqualified (`DQ`) from this heat (`0` points).
+ */
+dq: boolean, 
+/**
+ * Optional Race Director note explaining a manual heat result override.
+ */
+adjustmentNote: string | null, };

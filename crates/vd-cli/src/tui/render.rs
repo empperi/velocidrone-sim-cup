@@ -9,12 +9,12 @@ use vd_core::{
     EventState, HeatLifecycle, PilotHeatState, collect_overall_standings, compute_final_sizes,
 };
 use vd_types::{
-    DirectorAlert, EventPhase, FinalBracketNode, FinalPilotStanding, FinalSlotOrigin,
+    DirectorAlert, EventPhase, FinalBracketNode, FinalIndex, FinalPilotStanding, FinalSlotOrigin,
     OverallStanding, RaceTimeMs, TimeTrialEntry, TimeTrialMetric,
 };
 
 use crate::session::{ConnectionStatus, SessionSnapshot};
-use crate::tui::state::{ActiveModal, PendingAction, TuiUiState};
+use crate::tui::state::{ActiveModal, HeatEditOutcome, HeatEditRow, PendingAction, TuiUiState};
 
 const MAX_DISPLAY_LOGS: usize = 8;
 const MAX_DISPLAY_ALERTS: usize = 4;
@@ -808,6 +808,7 @@ fn footer_hotkey_line(state: &EventState) -> Line<'static> {
         EventPhase::FinalsRunning => build_keycap_line(&[
             ("Space", "Commit", commit_ready),
             ("F", "Force", false),
+            ("E", "Edit Heat", false),
             ("D", "Discard", false),
             ("C", "Cut", false),
             ("P", "Finalize", ready_to_finalize),
@@ -841,35 +842,59 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, model: &TuiRenderModel<'_>) 
     frame.render_widget(widget, area);
 }
 
+fn open_modal_popup(frame: &mut Frame<'_>, width: u16, height: u16) -> Rect {
+    let popup = centered_fixed_rect(width, height, frame.area());
+    frame.render_widget(Clear, popup);
+    popup
+}
+
 fn render_modal(frame: &mut Frame<'_>, model: &TuiRenderModel<'_>) {
     let Some(active_modal) = &model.ui.modal else {
         return;
     };
     match active_modal {
         ActiveModal::Confirm(pending) => {
-            let popup = centered_fixed_rect(64, 8, frame.area());
-            frame.render_widget(Clear, popup);
+            let popup = open_modal_popup(frame, 64, 8);
             render_confirm_modal(frame, popup, pending);
         }
-        ActiveModal::PilotManager { selected } => {
-            let popup = centered_fixed_rect(66, 16, frame.area());
-            frame.render_widget(Clear, popup);
-            render_pilot_manager_modal(frame, popup, &model.snapshot.state.time_trials, *selected);
+        ActiveModal::PilotManager {
+            selected,
+            merge_source,
+        } => {
+            let popup = open_modal_popup(frame, 76, 16);
+            let entries = &model.snapshot.state.time_trials;
+            render_pilot_manager_modal(frame, popup, entries, *selected, merge_source.as_deref());
         }
         ActiveModal::GroupSizePicker { current } => {
-            let popup = centered_fixed_rect(76, 11, frame.area());
-            frame.render_widget(Clear, popup);
-            render_group_size_modal(
-                frame,
-                popup,
-                model.snapshot.state.time_trials.len(),
-                *current,
-            );
+            let popup = open_modal_popup(frame, 76, 11);
+            let pilot_count = model.snapshot.state.time_trials.len();
+            render_group_size_modal(frame, popup, pilot_count, *current);
         }
         ActiveModal::HeatsPerFinalPicker { current } => {
-            let popup = centered_fixed_rect(74, 11, frame.area());
-            frame.render_widget(Clear, popup);
-            render_heats_per_final_modal(frame, popup, model.snapshot.state.finals.len(), *current);
+            let popup = open_modal_popup(frame, 74, 11);
+            let finals_count = model.snapshot.state.finals.len();
+            render_heats_per_final_modal(frame, popup, finals_count, *current);
+        }
+        ActiveModal::HeatEditor {
+            final_index,
+            heat_number,
+            rows,
+            selected,
+        } => {
+            let height = u16::try_from(rows.len())
+                .unwrap_or(u16::MAX)
+                .saturating_add(7)
+                .clamp(11, 20);
+            let popup = open_modal_popup(frame, 98, height);
+            render_heat_editor_modal(
+                frame,
+                popup,
+                &model.snapshot.state,
+                *final_index,
+                *heat_number,
+                rows,
+                *selected,
+            );
         }
     }
 }
@@ -933,6 +958,7 @@ fn render_pilot_manager_modal(
     area: Rect,
     entries: &[TimeTrialEntry],
     selected: usize,
+    merge_source: Option<&str>,
 ) {
     let max_idx = entries.len().saturating_sub(1);
     let bounded = selected.min(max_idx);
@@ -940,13 +966,7 @@ fn render_pilot_manager_modal(
     let scroll_start = bounded.saturating_sub(visible_rows.saturating_sub(1));
     let (start, end) = visible_window(entries, scroll_start, visible_rows);
 
-    let mut lines = vec![
-        Line::from(Span::styled(
-            "  Select a pilot to remove from Time Trials:",
-            Style::default().add_modifier(Modifier::BOLD),
-        )),
-        Line::from(""),
-    ];
+    let mut lines = vec![pilot_manager_header_line(merge_source), Line::from("")];
     lines.extend(
         entries
             .get(start..end)
@@ -955,14 +975,63 @@ fn render_pilot_manager_modal(
             .enumerate()
             .map(|(rel_idx, entry)| {
                 let idx = start + rel_idx;
-                pilot_manager_row_line(entry, idx == bounded)
+                pilot_manager_row_line(entry, idx == bounded, merge_source)
             }),
     );
     lines.push(Line::from(""));
-    lines.push(Line::from(vec![
+    lines.push(pilot_manager_footer_line(merge_source));
+
+    let title = if merge_source.is_some() {
+        " Pilot Roster Manager (Merge) "
+    } else {
+        " Pilot Roster Manager "
+    };
+    let widget = Paragraph::new(lines)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Cyan))
+                .title(title),
+        )
+        .wrap(Wrap { trim: false });
+    frame.render_widget(widget, area);
+}
+
+fn pilot_manager_header_line(merge_source: Option<&str>) -> Line<'static> {
+    let text = match merge_source {
+        Some(from) => format!("  Merge '{from}' into target pilot — [Enter] Merge  [Esc] Back"),
+        None => "  Select a pilot to remove or merge from Time Trials:".to_owned(),
+    };
+    Line::from(Span::styled(
+        text,
+        Style::default().add_modifier(Modifier::BOLD),
+    ))
+}
+
+fn pilot_manager_footer_line(merge_source: Option<&str>) -> Line<'static> {
+    if merge_source.is_some() {
+        return Line::from(vec![
+            Span::raw("  "),
+            keycap_span("Up/Dn", false),
+            Span::raw(" Select Target   "),
+            Span::styled(
+                " [Enter] Merge ",
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Green)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("   "),
+            keycap_span("Esc", false),
+            Span::raw(" Back"),
+        ]);
+    }
+    Line::from(vec![
         Span::raw("  "),
         keycap_span("Up/Dn", false),
         Span::raw(" Move   "),
+        keycap_span("M", false),
+        Span::raw(" Merge   "),
         Span::styled(
             " [Enter / Del] Remove ",
             Style::default()
@@ -973,21 +1042,20 @@ fn render_pilot_manager_modal(
         Span::raw("   "),
         keycap_span("Esc", false),
         Span::raw(" Close"),
-    ]));
-
-    let widget = Paragraph::new(lines)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::Cyan))
-                .title(" Pilot Roster Manager "),
-        )
-        .wrap(Wrap { trim: false });
-    frame.render_widget(widget, area);
+    ])
 }
 
-fn pilot_manager_row_line(entry: &TimeTrialEntry, is_selected: bool) -> Line<'static> {
+fn pilot_manager_row_line(
+    entry: &TimeTrialEntry,
+    is_selected: bool,
+    merge_source: Option<&str>,
+) -> Line<'static> {
     let marker = if is_selected { "> " } else { "  " };
+    let source_tag = if merge_source == Some(entry.pilot_name.as_str()) {
+        " [SRC]"
+    } else {
+        ""
+    };
     let style = if is_selected {
         Style::default()
             .fg(Color::Yellow)
@@ -997,7 +1065,7 @@ fn pilot_manager_row_line(entry: &TimeTrialEntry, is_selected: bool) -> Line<'st
     };
     Line::from(Span::styled(
         format!(
-            "  {marker}#{} {} ({}, {} runs)",
+            "  {marker}#{} {} ({}, {} runs){source_tag}",
             entry.rank,
             entry.pilot_name,
             format_tt_metric(entry.metric),
@@ -1005,6 +1073,138 @@ fn pilot_manager_row_line(entry: &TimeTrialEntry, is_selected: bool) -> Line<'st
         ),
         style,
     ))
+}
+
+fn render_heat_editor_modal(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &EventState,
+    final_index: FinalIndex,
+    heat_number: u8,
+    rows: &[HeatEditRow],
+    selected: usize,
+) {
+    let node = state.finals.get(usize::from(final_index.as_u8()));
+    let final_label = node.map_or("Final", |n| n.label.as_str());
+    let heats_completed = node.map_or(heat_number, |n| n.heats_completed.max(heat_number));
+    let bounded = selected.min(rows.len().saturating_sub(1));
+    let visible_rows = usize::from(area.height.saturating_sub(6)).max(1);
+    let scroll_start = bounded.saturating_sub(visible_rows.saturating_sub(1));
+    let (start, end) = visible_window(rows, scroll_start, visible_rows);
+
+    let header = format!("  {final_label} — Heat {heat_number}/{heats_completed}");
+    let mut lines = vec![
+        Line::from(Span::styled(
+            header,
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+    ];
+    let preview_lines = build_heat_editor_preview_lines(
+        rows,
+        &state.config.finals.points_table,
+        bounded,
+        start,
+        end,
+    );
+    lines.extend(preview_lines);
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "  [<-/->] Heat  [Up/Dn] Select  [U/I or K/J] Move  [X] DQ  [N] DNS  [Enter] Save  [Esc] Cancel",
+        Style::default().fg(Color::Cyan),
+    )));
+
+    let widget = Paragraph::new(lines)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Cyan))
+                .title(format!(" Heat Editor - {final_label} ")),
+        )
+        .wrap(Wrap { trim: false });
+    frame.render_widget(widget, area);
+}
+
+fn build_heat_editor_preview_lines(
+    rows: &[HeatEditRow],
+    points_table: &[u32],
+    selected: usize,
+    start: usize,
+    end: usize,
+) -> Vec<Line<'static>> {
+    let mut active_rank = 0_usize;
+    rows.iter()
+        .enumerate()
+        .filter_map(|(idx, row)| {
+            let current_active_idx = if row.outcome == HeatEditOutcome::Active {
+                let rank_idx = active_rank;
+                active_rank = active_rank.saturating_add(1);
+                Some(rank_idx)
+            } else {
+                None
+            };
+            if idx < start || idx >= end {
+                return None;
+            }
+            Some(heat_editor_row_line(
+                row,
+                current_active_idx,
+                points_table,
+                idx == selected,
+            ))
+        })
+        .collect()
+}
+
+fn heat_editor_row_line(
+    row: &HeatEditRow,
+    active_rank_idx: Option<usize>,
+    points_table: &[u32],
+    is_selected: bool,
+) -> Line<'static> {
+    let marker = if is_selected { "> " } else { "  " };
+    let (tag, points, tag_color) =
+        heat_editor_outcome_preview(row.outcome, active_rank_idx, points_table);
+    let base_style = if is_selected {
+        Style::default()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default()
+    };
+    let tag_style = if is_selected {
+        base_style
+    } else {
+        Style::default().fg(tag_color).add_modifier(Modifier::BOLD)
+    };
+    Line::from(vec![
+        Span::styled(format!("  {marker}"), base_style),
+        Span::styled(format!("{tag:<4}"), tag_style),
+        Span::styled(format!(" {:<24} ", row.pilot_name), base_style),
+        Span::styled(format!("{points} pts"), base_style),
+    ])
+}
+
+fn heat_editor_outcome_preview(
+    outcome: HeatEditOutcome,
+    active_rank_idx: Option<usize>,
+    points_table: &[u32],
+) -> (String, u32, Color) {
+    match outcome {
+        HeatEditOutcome::Active => {
+            let rank_idx = active_rank_idx.unwrap_or(0);
+            let pts = points_table.get(rank_idx).copied().unwrap_or(0);
+            (
+                format!("#{}", rank_idx.saturating_add(1)),
+                pts,
+                Color::Green,
+            )
+        }
+        HeatEditOutcome::Dq => ("DQ".to_owned(), 0, Color::Red),
+        HeatEditOutcome::Dns => ("DNS".to_owned(), 0, Color::DarkGray),
+    }
 }
 
 fn format_bracket_split_preview(pilot_count: usize, group_size: u8) -> String {

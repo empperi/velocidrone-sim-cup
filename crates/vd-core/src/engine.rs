@@ -12,8 +12,8 @@ use vd_types::{
 use crate::bracket::seed_bump_up_bracket;
 use crate::error::CoreError;
 use crate::finals::{
-    advance_bump_ups, apply_heat_results_to_final, build_event_result, check_heat_roster,
-    score_heat_pilots,
+    HeatAdjustment, adjust_heat_results, advance_bump_ups, apply_heat_results_to_final,
+    build_event_result, check_heat_roster, score_heat_pilots,
 };
 use crate::heat_tracker::{HeatLifecycle, HeatTracker};
 use crate::time_trials::{
@@ -173,6 +173,21 @@ pub enum DirectorCommand {
         /// Target canonical pilot name.
         to: String,
     },
+    /// Atomically overrides finishing order, DQ, and DNS flags for a committed Finals heat.
+    AdjustHeatResults {
+        /// Zero-based Final index (`0` = `A-Final`).
+        final_index: FinalIndex,
+        /// `1`-based heat number within the Final (`1..=heats_completed`).
+        heat_number: u8,
+        /// Ranked active (non-DQ, non-DNS) pilot names from 1st place downward.
+        ordered_pilots: Vec<String>,
+        /// Disqualified pilot names (`0` points, `dq: true`, `dns: false`).
+        dq_pilots: Vec<String>,
+        /// Did-not-start pilot names (`0` points, `dns: true`, `dq: false`).
+        dns_pilots: Vec<String>,
+        /// Optional Race Director note explaining the override.
+        note: Option<String>,
+    },
     /// Finalizes a completed event once `A-Final` is complete, producing [`EventResult`].
     FinalizeEvent,
 }
@@ -260,6 +275,24 @@ pub fn apply_command(
         }
         DirectorCommand::RenamePilot { from, to } => {
             cmd_rename_pilot(&mut state, &from, &to, &mut output)?;
+        }
+        DirectorCommand::AdjustHeatResults {
+            final_index,
+            heat_number,
+            ordered_pilots,
+            dq_pilots,
+            dns_pilots,
+            note,
+        } => {
+            let adjustment = HeatAdjustment {
+                final_index,
+                heat_number,
+                ordered_pilots,
+                dq_pilots,
+                dns_pilots,
+                note,
+            };
+            cmd_adjust_heat_results(&mut state, &adjustment, &mut output)?;
         }
         DirectorCommand::FinalizeEvent => cmd_finalize_event(&mut state, now, &mut output)?,
     }
@@ -739,6 +772,23 @@ fn recompute_time_trial_views(state: &mut EventState) -> Result<(), CoreError> {
     if state.phase == EventPhase::BracketPreview {
         state.finals = seed_bump_up_bracket(&state.time_trials, &state.config.finals)?;
     }
+    Ok(())
+}
+
+fn cmd_adjust_heat_results(
+    state: &mut EventState,
+    adjustment: &HeatAdjustment,
+    output: &mut EngineOutput,
+) -> Result<(), CoreError> {
+    if state.phase != EventPhase::FinalsRunning {
+        return Err(CoreError::InvalidPhaseTransition {
+            from: state.phase,
+            action: "AdjustHeatResults",
+        });
+    }
+    adjust_heat_results(&mut state.finals, adjustment, &state.config.finals)?;
+    output.diffs.push(StateDiff::BracketUpdated);
+    output.diffs.push(StateDiff::CheckpointRequired);
     Ok(())
 }
 

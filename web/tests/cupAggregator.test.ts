@@ -10,6 +10,7 @@ import {
 import {
   computeCupStandings,
   pointsForRaceStanding,
+  resolveCanonicalPilot,
   selectCountedScores,
   type RaceArchiveEntry,
 } from '../src/cup-aggregator/aggregate';
@@ -25,6 +26,7 @@ function makeCupConfig(overrides: Partial<CupConfig> = {}): CupConfig {
     participationPoints: 2,
     dropWorstNRaces: 0,
     timeTrialFirstBonus: 1,
+    pilotAliases: {},
     ...overrides,
   };
 }
@@ -211,5 +213,69 @@ describe('computeCupStandings', () => {
     expect(summary.standings[0]?.uid).toBe(1001);
     expect(summary.standings[0]?.racesEntered).toBe(2);
     expect(summary.standings[0]?.countedPoints).toBe(45);
+  });
+
+  it('resolves canonical names with uid precedence, trimmed case-insensitive match, and empty-target ignore', () => {
+    const aliases = {
+      'uid:10': '  FromUid  ',
+      oldname: 'FromName',
+      '  spacedalias  ': '  TrimmedTarget  ',
+      empty: '   ',
+      'uid:20': '   ',
+      fallbackname: 'NameAfterEmptyUid',
+    };
+
+    expect(resolveCanonicalPilot('OldName', 10, aliases)).toBe('FromUid');
+    expect(resolveCanonicalPilot(' OLDNAME ', null, aliases)).toBe('FromName');
+    expect(resolveCanonicalPilot('SpacedAlias', 99, aliases)).toBe('TrimmedTarget');
+    expect(resolveCanonicalPilot('Empty', null, aliases)).toBe('Empty');
+    expect(resolveCanonicalPilot('FallbackName', 20, aliases)).toBe('NameAfterEmptyUid');
+    expect(resolveCanonicalPilot('Untouched', 30, undefined)).toBe('Untouched');
+  });
+
+  it('merges renamed pilots across rounds via name and uid aliases under the canonical name', () => {
+    const r1 = makeRace(
+      'round-1',
+      [
+        { overallRank: 1, pilotName: 'OldName', uid: 10, timeTrialRank: 1, finalReached: 0, finalPoints: 20, bestRaceLapMs: null },
+        { overallRank: 2, pilotName: 'LegacyTag', uid: null, timeTrialRank: 2, finalReached: 0, finalPoints: 15, bestRaceLapMs: null },
+      ],
+      1_700_000_000_000_000,
+    );
+    const r2 = makeRace(
+      'round-2',
+      [
+        { overallRank: 1, pilotName: 'NewName', uid: 20, timeTrialRank: 1, finalReached: 0, finalPoints: 20, bestRaceLapMs: null },
+        { overallRank: 2, pilotName: 'RenamedTag', uid: 30, timeTrialRank: 2, finalReached: 0, finalPoints: 15, bestRaceLapMs: null },
+      ],
+      1_700_001_000_000_000,
+    );
+
+    const byUidAlias = computeCupStandings(
+      makeCupConfig({
+        pointsByOverallRank: [25, 20],
+        timeTrialFirstBonus: 0,
+        pilotAliases: { 'uid:10': 'NewName', legacytag: 'RenamedTag' },
+      }),
+      [r1, r2],
+    );
+    expect(byUidAlias.standings).toHaveLength(2);
+    expect(byUidAlias.standings.map((row) => row.pilotName)).toEqual(['NewName', 'RenamedTag']);
+    expect(byUidAlias.standings[0]?.racesEntered).toBe(2);
+    expect(byUidAlias.standings[0]?.countedPoints).toBe(50);
+    expect(byUidAlias.standings[1]?.racesEntered).toBe(2);
+    expect(byUidAlias.standings[1]?.countedPoints).toBe(40);
+
+    const byNameAlias = computeCupStandings(
+      makeCupConfig({
+        pointsByOverallRank: [25, 20],
+        timeTrialFirstBonus: 0,
+        pilotAliases: { ' oldname ': 'NewName', 'legacytag': 'RenamedTag' },
+      }),
+      [r1, r2],
+    );
+    expect(byNameAlias.standings).toHaveLength(2);
+    expect(byNameAlias.standings[0]?.pilotName).toBe('NewName');
+    expect(byNameAlias.standings[0]?.racesEntered).toBe(2);
   });
 });

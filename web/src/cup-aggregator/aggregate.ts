@@ -77,6 +77,52 @@ function normalizePilotName(pilotName: string): string {
   return pilotName.trim().toLowerCase();
 }
 
+function normalizeAliasTarget(raw: string | undefined): string | null {
+  if (raw === undefined) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function findNameAlias(
+  pilotName: string,
+  aliases: Readonly<Record<string, string | undefined>>,
+): string | null {
+  const targetKey = normalizePilotName(pilotName);
+  const match = Object.entries(aliases).find(
+    ([key, target]) =>
+      normalizePilotName(key) === targetKey && normalizeAliasTarget(target) !== null,
+  );
+  return match !== undefined ? normalizeAliasTarget(match[1]) : null;
+}
+
+function matchPilotAlias(
+  pilotName: string,
+  uid: PilotUid | null,
+  aliases: Readonly<Record<string, string | undefined>> | undefined,
+): string | null {
+  if (aliases === undefined) {
+    return null;
+  }
+  const uidTarget = uid !== null ? normalizeAliasTarget(aliases[`uid:${uid}`]) : null;
+  if (uidTarget !== null) {
+    return uidTarget;
+  }
+  return findNameAlias(pilotName, aliases);
+}
+
+/**
+ * Resolves a pilot's canonical display name via `uid:<id>` or case-insensitive trimmed name aliases.
+ */
+export function resolveCanonicalPilot(
+  pilotName: string,
+  uid: PilotUid | null,
+  aliases: Readonly<Record<string, string | undefined>> | undefined,
+): string {
+  return matchPilotAlias(pilotName, uid, aliases) ?? pilotName;
+}
+
 function compareCodePoint(a: string, b: string): number {
   if (a < b) {
     return -1;
@@ -224,19 +270,60 @@ function buildNameToUidMap(races: readonly RaceArchiveEntry[]): ReadonlyMap<stri
   return new Map(entries);
 }
 
+function collectAliasedCanonicalNames(
+  races: readonly RaceArchiveEntry[],
+  aliases: Readonly<Record<string, string | undefined>> | undefined,
+  nameToUid: ReadonlyMap<string, PilotUid>,
+): ReadonlySet<string> {
+  if (aliases === undefined) {
+    return new Set();
+  }
+  const names = races.flatMap((race) =>
+    race.result.overallStandings
+      .map((standing) => {
+        const uid = standing.uid ?? nameToUid.get(normalizePilotName(standing.pilotName)) ?? null;
+        return matchPilotAlias(standing.pilotName, uid, aliases);
+      })
+      .filter((target): target is string => target !== null)
+      .map(normalizePilotName),
+  );
+  return new Set(names);
+}
+
+function resolveEntryIdentity(
+  standing: OverallStanding,
+  canonicalName: string,
+  effectiveUid: PilotUid | null,
+  aliasedNames: ReadonlySet<string>,
+): { readonly key: string; readonly uid: PilotUid | null } {
+  const normalizedCanonical = normalizePilotName(canonicalName);
+  if (aliasedNames.has(normalizedCanonical)) {
+    return { key: `name:${normalizedCanonical}`, uid: standing.uid };
+  }
+  return { key: pilotIdentityKey(standing.pilotName, effectiveUid), uid: effectiveUid };
+}
+
 function extractRawEntries(
   config: CupConfig,
   races: readonly RaceArchiveEntry[],
 ): readonly RawPilotRaceEntry[] {
   const nameToUid = buildNameToUidMap(races);
+  const aliasedNames = collectAliasedCanonicalNames(races, config.pilotAliases, nameToUid);
   return races.flatMap((race) =>
     race.result.overallStandings.map((standing) => {
       const score = pointsForRaceStanding(config, standing);
-      const uid = standing.uid ?? nameToUid.get(normalizePilotName(standing.pilotName)) ?? null;
+      const effectiveUid =
+        standing.uid ?? nameToUid.get(normalizePilotName(standing.pilotName)) ?? null;
+      const canonicalName = resolveCanonicalPilot(
+        standing.pilotName,
+        effectiveUid,
+        config.pilotAliases,
+      );
+      const identity = resolveEntryIdentity(standing, canonicalName, effectiveUid, aliasedNames);
       return {
-        key: pilotIdentityKey(standing.pilotName, uid),
-        pilotName: standing.pilotName,
-        uid,
+        key: identity.key,
+        pilotName: canonicalName,
+        uid: identity.uid,
         breakdown: {
           raceSlug: race.raceSlug,
           eventId: race.result.event.eventId,

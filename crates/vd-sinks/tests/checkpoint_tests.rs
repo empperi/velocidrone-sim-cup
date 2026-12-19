@@ -38,6 +38,8 @@ fn sample_final_node() -> FinalBracketNode {
                 finished: true,
                 dns: false,
                 best_lap_ms: Some(RaceTimeMs::from_millis(14_900)),
+                dq: false,
+                adjustment_note: None,
             }],
             total_points: 10,
             rank_in_final: 1,

@@ -1,5 +1,7 @@
 //! Event and season Cup configuration schemas shared with TypeScript.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -61,4 +63,7 @@ pub struct CupConfig {
     pub drop_worst_n_races: u8,
     /// Bonus Cup points awarded to the overall Time Trial `#1` qualifier.
     pub time_trial_first_bonus: u32,
+    /// Optional map of alias keys (case-insensitive pilot name or `"uid:<id>"`) to canonical display names.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pilot_aliases: BTreeMap<String, String>,
 }

@@ -2,6 +2,8 @@ import { mount } from '@vue/test-utils';
 import { createMemoryHistory, createRouter } from 'vue-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App.vue';
+import OverlayBracketCard from '../src/components/overlay/OverlayBracketCard.vue';
+import OverlayStagingCard from '../src/components/overlay/OverlayStagingCard.vue';
 import { FakeRaceFeedAdapter } from '../src/adapters/fakeAdapter';
 import { FakeClock, unixMicros } from '../src/clock';
 import type { LiveActiveHeat } from '../src/generated/LiveActiveHeat';
@@ -401,6 +403,8 @@ describe('OverlayView', () => {
           dns: false,
           // Pilot-28 (idx === 27) sets overall fastest race lap on Page 2
           bestLapMs: idx === 27 ? 15_432 : 16_800 + idx * 25,
+          dq: false,
+          adjustmentNote: null,
         },
       ],
       totalPoints: Math.max(1, 32 - idx),
@@ -602,5 +606,84 @@ describe('Router & App chromeless /overlay shell', () => {
     expect(document.body.classList.contains('overlay-mode')).toBe(false);
 
     wrapper.unmount();
+  });
+});
+
+describe('Overlay DQ heat chips', () => {
+  it('renders DQ badge and adjustmentNote tooltip in OverlayBracketCard and OverlayStagingCard', () => {
+    const finalNode = {
+      finalIndex: 0,
+      label: 'A-Final',
+      heatsTotal: 2,
+      heatsCompleted: 2,
+      advanceCount: 0,
+      completed: false,
+      standings: [
+        {
+          pilotName: 'VortexFPV',
+          uid: 1001,
+          timeTrialRank: 1,
+          origin: 'directSeed' as const,
+          heatResults: [
+            {
+              heatNumber: 1,
+              position: 1,
+              points: 0,
+              totalTimeMs: 52_000,
+              lapsCompleted: 3,
+              gateReached: 18,
+              finished: true,
+              dns: false,
+              bestLapMs: 17_000,
+              dq: true,
+              adjustmentNote: 'Cut gate 4',
+            },
+            {
+              heatNumber: 2,
+              position: 2,
+              points: 8,
+              totalTimeMs: 53_000,
+              lapsCompleted: 3,
+              gateReached: 18,
+              finished: true,
+              dns: false,
+              bestLapMs: 17_200,
+              dq: false,
+              adjustmentNote: null,
+            },
+          ],
+          totalPoints: 8,
+          rankInFinal: 1,
+          advanced: false,
+        },
+      ],
+    };
+
+    const bracketWrapper = mount(OverlayBracketCard, {
+      props: {
+        meta: DEMO_EVENT_META,
+        finals: [finalNode],
+        activeFinalIndex: 0,
+      },
+    });
+    const bracketChip = bracketWrapper.find('.heat-chip.is-dq');
+    expect(bracketChip.exists()).toBe(true);
+    expect(bracketChip.text()).toBe('DQ');
+    expect(bracketChip.attributes('title')).toBe('Cut gate 4');
+    expect(bracketWrapper.findAll('.heat-chip')[1]?.text()).toBe('8');
+
+    const stagingWrapper = mount(OverlayStagingCard, {
+      props: {
+        variant: 'final',
+        meta: DEMO_EVENT_META,
+        finalNode,
+        timeTrials: [],
+      },
+    });
+    const stagingChip = stagingWrapper.find('.heat-chip.is-dq');
+    expect(stagingChip.exists()).toBe(true);
+    expect(stagingChip.text()).toBe('DQ');
+    expect(stagingChip.attributes('title')).toBe('Cut gate 4');
+    expect(stagingWrapper.findAll('.heat-chip')[1]?.text()).toBe('8');
   });
 });

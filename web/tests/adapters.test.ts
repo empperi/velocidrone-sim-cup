@@ -583,6 +583,7 @@ const SAMPLE_CUP_CONFIG: CupConfig = {
   participationPoints: 2,
   dropWorstNRaces: 1,
   timeTrialFirstBonus: 1,
+  pilotAliases: {},
 };
 
 const SAMPLE_EVENT_RESULT: EventResult = {
@@ -814,6 +815,100 @@ describe('CupConfig and RTDB normalization', () => {
         ],
       }),
     ).toBeNull();
+  });
+
+  it('parses legacy omitted dq/adjustmentNote/pilotAliases and validates explicit overrides', () => {
+    const legacyConfig = parseCupConfig({
+      cupId: 'legacy-cup',
+      title: 'Legacy Cup',
+      pointsByOverallRank: [25, 20],
+      participationPoints: 2,
+      dropWorstNRaces: 0,
+      timeTrialFirstBonus: 1,
+    });
+    expect(legacyConfig?.pilotAliases).toEqual({});
+
+    const normalizedNullAliases = parseCupConfig(
+      normalizeCupConfig({
+        ...SAMPLE_CUP_CONFIG,
+        pilotAliases: null,
+      }),
+    );
+    expect(normalizedNullAliases?.pilotAliases).toEqual({});
+
+    const aliasedConfig = parseCupConfig({
+      ...SAMPLE_CUP_CONFIG,
+      pilotAliases: { oldname: 'NewName', 'uid:10': 'CanonicalTen' },
+    });
+    expect(aliasedConfig?.pilotAliases).toEqual({
+      oldname: 'NewName',
+      'uid:10': 'CanonicalTen',
+    });
+
+    expect(parseCupConfig({ ...SAMPLE_CUP_CONFIG, pilotAliases: 'bad' })).toBeNull();
+    expect(parseCupConfig({ ...SAMPLE_CUP_CONFIG, pilotAliases: { bad: 123 } })).toBeNull();
+
+    const makeResultWithHeat = (heat: Record<string, unknown>): Record<string, unknown> => ({
+      ...SAMPLE_EVENT_RESULT,
+      finals: [
+        {
+          finalIndex: 0,
+          label: 'A-Final',
+          heatsTotal: 1,
+          heatsCompleted: 1,
+          advanceCount: 0,
+          completed: true,
+          standings: [
+            {
+              pilotName: 'VortexFPV',
+              uid: 1001,
+              timeTrialRank: 1,
+              origin: 'directSeed',
+              heatResults: [
+                {
+                  heatNumber: 1,
+                  position: 1,
+                  points: 0,
+                  totalTimeMs: 52_000,
+                  lapsCompleted: 3,
+                  gateReached: 18,
+                  finished: true,
+                  dns: false,
+                  bestLapMs: 17_125,
+                  ...heat,
+                },
+              ],
+              totalPoints: 0,
+              rankInFinal: 1,
+              advanced: false,
+            },
+          ],
+        },
+      ],
+    });
+
+    const legacyParsed = requireDefined(parseEventResult(makeResultWithHeat({})) ?? undefined);
+    const legacyHeat = requireDefined(
+      requireDefined(requireDefined(legacyParsed.finals[0]).standings[0]).heatResults[0],
+    );
+    expect(legacyHeat.dq).toBe(false);
+    expect(legacyHeat.adjustmentNote).toBeNull();
+
+    const normalizedDq = requireDefined(
+      parseEventResult(
+        normalizeEventResult(
+          makeResultWithHeat({ dq: true, adjustmentNote: 'Jump start' }),
+        ),
+      ) ?? undefined,
+    );
+    const dqHeat = requireDefined(
+      requireDefined(requireDefined(normalizedDq.finals[0]).standings[0]).heatResults[0],
+    );
+    expect(dqHeat.dq).toBe(true);
+    expect(dqHeat.adjustmentNote).toBe('Jump start');
+
+    expect(parseEventResult(makeResultWithHeat({ dq: 'yes' }))).toBeNull();
+    expect(parseEventResult(makeResultWithHeat({ adjustmentNote: 42 }))).toBeNull();
   });
 });
 

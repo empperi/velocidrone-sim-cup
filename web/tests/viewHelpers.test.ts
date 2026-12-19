@@ -64,6 +64,8 @@ function makeHeatResult(
     finished: bestLapMs !== null,
     dns: bestLapMs === null,
     bestLapMs,
+    dq: false,
+    adjustmentNote: null,
   };
 }
 

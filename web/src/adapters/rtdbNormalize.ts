@@ -36,6 +36,14 @@ function orNull(value: unknown): unknown {
   return value === undefined ? null : value;
 }
 
+function orFalse(value: unknown): unknown {
+  return value === undefined ? false : value;
+}
+
+function orEmptyRecord(value: unknown): unknown {
+  return value === undefined || value === null ? {} : value;
+}
+
 /**
  * Converts RTDB omitted arrays (`undefined`/`null`) and numeric-keyed maps into dense JS arrays.
  */
@@ -86,6 +94,8 @@ function normalizePilotHeatResult(value: unknown): unknown {
     position: orNull(value.position),
     totalTimeMs: orNull(value.totalTimeMs),
     bestLapMs: orNull(value.bestLapMs),
+    dq: orFalse(value.dq),
+    adjustmentNote: orNull(value.adjustmentNote),
   };
 }
 
@@ -150,7 +160,7 @@ export function normalizeLiveActiveHeat(value: unknown): unknown {
 }
 
 /**
- * Normalizes an RTDB `CupConfig` payload, restoring omitted empty `pointsByOverallRank` arrays.
+ * Normalizes an RTDB `CupConfig` payload, restoring omitted empty `pointsByOverallRank` and `pilotAliases`.
  */
 export function normalizeCupConfig(value: unknown): unknown {
   if (!isRecord(value)) {
@@ -159,6 +169,7 @@ export function normalizeCupConfig(value: unknown): unknown {
   return {
     ...value,
     pointsByOverallRank: normalizeRtdbArray(value.pointsByOverallRank),
+    pilotAliases: orEmptyRecord(value.pilotAliases),
   };
 }
 

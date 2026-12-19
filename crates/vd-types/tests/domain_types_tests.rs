@@ -50,6 +50,8 @@ fn sample_final_node() -> FinalBracketNode {
                 finished: true,
                 dns: false,
                 best_lap_ms: Some(RaceTimeMs::from_millis(41_500)),
+                dq: false,
+                adjustment_note: None,
             }],
             total_points: 50,
             rank_in_final: 1,
@@ -289,6 +291,7 @@ fn alert_and_cup_config_json_roundtrip() {
         participation_points: 1,
         drop_worst_n_races: 1,
         time_trial_first_bonus: 1,
+        pilot_aliases: BTreeMap::new(),
     };
     let cup_json = serde_json::to_string(&cup).unwrap();
     assert_eq!(serde_json::from_str::<CupConfig>(&cup_json).unwrap(), cup);
@@ -344,4 +347,38 @@ fn legacy_heat_result_and_overall_standing_default_best_lap_to_none() {
     }"#;
     let decoded_overall: OverallStanding = serde_json::from_str(legacy_overall).unwrap();
     assert_eq!(decoded_overall.best_race_lap_ms, None);
+}
+
+#[test]
+fn legacy_heat_result_and_cup_config_default_override_and_alias_fields() {
+    let legacy_heat = r#"{
+        "heatNumber": 2,
+        "position": 1,
+        "points": 10,
+        "totalTimeMs": 55000,
+        "lapsCompleted": 3,
+        "gateReached": 18,
+        "finished": true,
+        "dns": false
+    }"#;
+    let decoded_heat: PilotHeatResult = serde_json::from_str(legacy_heat).unwrap();
+    assert!(!decoded_heat.dq);
+    assert_eq!(decoded_heat.adjustment_note, None);
+
+    let heat_json = serde_json::to_string(&decoded_heat).unwrap();
+    assert!(!heat_json.contains("adjustmentNote"));
+
+    let legacy_cup = r#"{
+        "cupId": "2027-winter",
+        "title": "2027 Winter Cup",
+        "pointsByOverallRank": [25, 20, 16],
+        "participationPoints": 2,
+        "dropWorstNRaces": 1,
+        "timeTrialFirstBonus": 1
+    }"#;
+    let decoded_cup: CupConfig = serde_json::from_str(legacy_cup).unwrap();
+    assert_eq!(decoded_cup.pilot_aliases, BTreeMap::new());
+
+    let cup_json = serde_json::to_string(&decoded_cup).unwrap();
+    assert!(!cup_json.contains("pilotAliases"));
 }

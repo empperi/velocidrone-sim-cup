@@ -88,6 +88,17 @@ function showCutline(idx: number): boolean {
               <span class="overlay-pilot-name">{{ pilot.pilotName }}</span>
               <span v-if="pilot.origin === 'bumpUp'" class="badge badge-amber">PROMOTED</span>
               <span v-else class="badge overlay-seed-badge">TT #{{ pilot.timeTrialRank }}</span>
+              <div v-if="pilot.heatResults.length > 0" class="heat-chip-row overlay-heat-chip-row">
+                <span
+                  v-for="hr in pilot.heatResults"
+                  :key="hr.heatNumber"
+                  class="heat-chip"
+                  :class="{ 'is-dq': hr.dq, 'is-dns': hr.dns }"
+                  :title="hr.adjustmentNote ?? undefined"
+                >
+                  {{ hr.dq ? 'DQ' : hr.dns ? 'DNS' : hr.points }}
+                </span>
+              </div>
               <strong class="overlay-points num-inline">{{ pilot.totalPoints }} pts</strong>
             </div>
 

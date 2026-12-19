@@ -153,6 +153,17 @@ function showCutline(node: FinalBracketNode, idx: number): boolean {
                 <span v-if="row.advanced" class="badge badge-bump">↑ Bump</span>
                 <span v-else-if="row.origin === 'bumpUp'" class="badge badge-amber">PROMOTED</span>
                 <span v-else class="badge overlay-seed-badge">TT #{{ row.timeTrialRank }}</span>
+                <div v-if="row.heatResults.length > 0" class="heat-chip-row overlay-heat-chip-row">
+                  <span
+                    v-for="hr in row.heatResults"
+                    :key="hr.heatNumber"
+                    class="heat-chip"
+                    :class="{ 'is-dq': hr.dq, 'is-dns': hr.dns }"
+                    :title="hr.adjustmentNote ?? undefined"
+                  >
+                    {{ hr.dq ? 'DQ' : hr.dns ? 'DNS' : hr.points }}
+                  </span>
+                </div>
                 <strong class="overlay-points num-inline">{{ row.totalPoints }} pts</strong>
               </div>
 

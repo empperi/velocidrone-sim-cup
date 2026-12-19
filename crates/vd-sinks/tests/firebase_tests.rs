@@ -710,6 +710,7 @@ fn sample_cup_config(cup_id: &str) -> CupConfig {
         participation_points: 2,
         drop_worst_n_races: 1,
         time_trial_first_bonus: 1,
+        pilot_aliases: BTreeMap::new(),
     }
 }
 

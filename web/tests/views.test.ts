@@ -6,6 +6,7 @@ import type { CupFeedAdapter, CupFeedCallbacks, LoadedCupDataset } from '../src/
 import { FakeClock, unixMicros } from '../src/clock';
 import { provideCupData, type CreateCupDataStoreOptions } from '../src/composables/useCupData';
 import { computeCupStandings, type RaceArchiveEntry } from '../src/cup-aggregator/aggregate';
+import FinalsBracketGrid from '../src/components/FinalsBracketGrid.vue';
 import type { CupConfig } from '../src/generated/CupConfig';
 import type { EventResult } from '../src/generated/EventResult';
 import CupStandingsView from '../src/views/CupStandingsView.vue';
@@ -19,6 +20,7 @@ const TEST_CONFIG: CupConfig = {
   participationPoints: 2,
   dropWorstNRaces: 1,
   timeTrialFirstBonus: 1,
+  pilotAliases: {},
 };
 
 const RACE_ONE: RaceArchiveEntry = {
@@ -73,6 +75,8 @@ const RACE_ONE: RaceArchiveEntry = {
                 finished: true,
                 dns: false,
                 bestLapMs: 17_620,
+                dq: false,
+                adjustmentNote: null,
               },
             ],
             totalPoints: 10,
@@ -790,6 +794,8 @@ describe('LiveRaceView', () => {
                   finished: true,
                   dns: false,
                   bestLapMs: 17_220,
+                  dq: false,
+                  adjustmentNote: null,
                 },
               ],
               totalPoints: 10,
@@ -822,6 +828,8 @@ describe('LiveRaceView', () => {
                   finished: true,
                   dns: false,
                   bestLapMs: 16_880,
+                  dq: false,
+                  adjustmentNote: null,
                 },
               ],
               totalPoints: 10,
@@ -1053,5 +1061,73 @@ describe('Mobile responsive markup hooks', () => {
     expect(table.find('thead th.sticky-col.sticky-col-pilot').exists()).toBe(true);
     expect(table.find('tbody td.sticky-col.sticky-col-pos').exists()).toBe(true);
     expect(table.find('tbody td.sticky-col.sticky-col-pilot').exists()).toBe(true);
+  });
+});
+
+describe('FinalsBracketGrid DQ badges', () => {
+  it('renders DQ chip with is-dq class and adjustmentNote tooltip', () => {
+    const wrapper = mount(FinalsBracketGrid, {
+      global: { stubs: { TransitionGroup: false } },
+      props: {
+        finals: [
+          {
+            finalIndex: 0,
+            label: 'A-Final',
+            heatsTotal: 3,
+            heatsCompleted: 2,
+            advanceCount: 0,
+            completed: false,
+            standings: [
+              {
+                pilotName: 'VortexFPV',
+                uid: 1001,
+                timeTrialRank: 1,
+                origin: 'directSeed',
+                heatResults: [
+                  {
+                    heatNumber: 1,
+                    position: 1,
+                    points: 0,
+                    totalTimeMs: 52_000,
+                    lapsCompleted: 3,
+                    gateReached: 18,
+                    finished: true,
+                    dns: false,
+                    bestLapMs: 17_000,
+                    dq: true,
+                    adjustmentNote: 'Jump start',
+                  },
+                  {
+                    heatNumber: 2,
+                    position: null,
+                    points: 0,
+                    totalTimeMs: null,
+                    lapsCompleted: 0,
+                    gateReached: 0,
+                    finished: false,
+                    dns: true,
+                    bestLapMs: null,
+                    dq: false,
+                    adjustmentNote: null,
+                  },
+                ],
+                totalPoints: 0,
+                rankInFinal: 1,
+                advanced: false,
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    const chips = wrapper.findAll('.heat-chip');
+    expect(chips).toHaveLength(2);
+    expect(chips[0]?.text()).toBe('DQ');
+    expect(chips[0]?.classes()).toContain('is-dq');
+    expect(chips[0]?.attributes('title')).toBe('Jump start');
+    expect(chips[1]?.text()).toBe('DNS');
+    expect(chips[1]?.classes()).toContain('is-dns');
+    expect(chips[1]?.attributes('title')).toBeUndefined();
   });
 });

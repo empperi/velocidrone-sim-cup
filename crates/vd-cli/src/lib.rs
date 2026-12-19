@@ -49,6 +49,7 @@ pub use session::{
     session_channel_pair,
 };
 pub use tui::{
-    ActiveModal, PendingAction, TerminalGuard, TuiAction, TuiRenderModel, TuiUiState,
-    handle_key_event, hotkey_hints, render_tui, run_interactive_tui,
+    ActiveModal, HeatEditOutcome, HeatEditRow, PendingAction, TerminalGuard, TuiAction,
+    TuiRenderModel, TuiUiState, build_heat_editor_rows, handle_key_event, hotkey_hints, render_tui,
+    run_interactive_tui,
 };

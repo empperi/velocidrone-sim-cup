@@ -489,6 +489,23 @@ body.overlay-mode {
   color: var(--text-muted);
 }
 
+.overlay-heat-chip-row {
+  flex-shrink: 0;
+  gap: 0.2rem;
+}
+
+.overlay-heat-chip-row .heat-chip {
+  min-width: 1.35rem;
+  padding: 0.1rem 0.28rem;
+  font-size: 0.66rem;
+}
+
+.overlay-heat-chip-row .heat-chip.is-dq {
+  color: #fecdd3;
+  background: rgba(244, 63, 94, 0.24);
+  border-color: rgba(244, 63, 94, 0.68);
+}
+
 .overlay-points {
   font-size: 0.88rem;
   color: var(--text);

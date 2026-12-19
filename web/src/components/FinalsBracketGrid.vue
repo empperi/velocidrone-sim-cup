@@ -125,9 +125,10 @@ function showCutline(node: FinalBracketNode, idx: number): boolean {
                     v-for="hr in row.heatResults"
                     :key="hr.heatNumber"
                     class="heat-chip"
-                    :class="{ 'is-dns': hr.dns }"
+                    :class="{ 'is-dq': hr.dq, 'is-dns': hr.dns }"
+                    :title="hr.adjustmentNote ?? undefined"
                   >
-                    {{ hr.dns ? 'DNS' : hr.points }}
+                    {{ hr.dq ? 'DQ' : hr.dns ? 'DNS' : hr.points }}
                   </span>
                 </div>
                 <span class="tt-seed-tag">TT #{{ row.timeTrialRank }}</span>

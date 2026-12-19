@@ -1,7 +1,7 @@
 # Track: Race Director Real-Lobby Edge Cases (Heat Overrides & Pilot Aliases)
 
 - **Track ID:** `lobby_edge_cases_overrides_20261219`
-- **Status:** New / Pending Approval
+- **Status:** Completed
 
 ## Track Documents
 - [Specification (`spec.md`)](./spec.md)

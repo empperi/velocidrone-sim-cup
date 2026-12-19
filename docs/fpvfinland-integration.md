@@ -105,10 +105,12 @@ export type CupConfig = {
   dropWorstNRaces: number;
   /** Bonus Cup points awarded to the overall Time Trial #1 qualifier. */
   timeTrialFirstBonus: number;
+  /** Optional map of alias keys (case-insensitive pilot name or "uid:<id>") to canonical display names. */
+  pilotAliases?: { [key in string]?: string };
 };
 ```
 
-RTDB validation (`database.rules.json`) requires `cupId`, `title`, `participationPoints`, `dropWorstNRaces`, and `timeTrialFirstBonus` to exist with the expected primitive types.
+RTDB validation (`database.rules.json`) requires `cupId`, `title`, `participationPoints`, `dropWorstNRaces`, and `timeTrialFirstBonus` to exist with the expected primitive types. Treat `pilotAliases` as optional (default `{}` when omitted or `null`); when present, `"uid:<id>"` entries take precedence over case-insensitive trimmed pilot name keys.
 
 ### 3.4 `GET /cups/<cupId>/races.json`
 
@@ -181,6 +183,10 @@ export type PilotHeatResult = {
   dns: boolean;
   /** Fastest single completed lap recorded during this Finals heat, if any (RaceTimeMs). */
   bestLapMs: number | null;
+  /** Optional disqualification flag (defaults to false when omitted in legacy records; 0 points). */
+  dq?: boolean;
+  /** Optional Race Director note explaining a manual heat result override (defaults to null). */
+  adjustmentNote?: string | null;
 };
 
 export type FinalSlotOrigin = 'directSeed' | 'bumpUp';
