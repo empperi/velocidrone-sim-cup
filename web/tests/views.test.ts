@@ -863,3 +863,149 @@ describe('LiveRaceView', () => {
     expect(wrapper.find('[data-testid="live-offline"]').exists()).toBe(true);
   });
 });
+
+const MOBILE_MOUNT_OPTS = {
+  global: {
+    stubs: {
+      ...ROUTER_STUB.global.stubs,
+      TransitionGroup: false,
+    },
+  },
+};
+
+function expectRowCells(
+  wrapper: VueWrapper,
+  tableSelector: string,
+  cellSelectors: readonly string[],
+): void {
+  const table = wrapper.find(tableSelector);
+  expect(table.exists(), `expected table ${tableSelector}`).toBe(true);
+  const firstRow = table.find('tbody tr');
+  expect(firstRow.exists(), `expected row in ${tableSelector}`).toBe(true);
+  for (const selector of cellSelectors) {
+    expect(firstRow.find(selector).exists(), `expected ${selector} in ${tableSelector}`).toBe(true);
+  }
+}
+
+describe('Mobile responsive markup hooks', () => {
+  it('exposes responsive card classes and data-labels on ActiveHeatTable', async () => {
+    const adapter = new FakeRaceFeedAdapter();
+    const wrapper = mount(LiveRaceView, { ...MOBILE_MOUNT_OPTS, props: { adapter } });
+    adapter.emitConnectionChange(true);
+    adapter.emitMeta({
+      eventId: '08-mobile',
+      title: 'Mobile Heat Cup',
+      trackName: 'Arena',
+      phase: 'finalsRunning',
+      active: true,
+      updatedAt: 1_000,
+    });
+    adapter.emitActiveHeat({
+      finalIndex: 0,
+      heatNumber: 1,
+      phase: 'finalsRunning',
+      countdown: null,
+      raceActive: true,
+      pilots: [
+        {
+          pilotName: 'VortexFPV',
+          uid: 1001,
+          position: 1,
+          lap: 2,
+          gate: 11,
+          timeMs: 36_420,
+          finished: false,
+          colour: '#22d3ee',
+        },
+      ],
+      updatedAt: 1_000,
+    });
+    await wrapper.vm.$nextTick();
+
+    expectRowCells(wrapper, 'table.heat-table.responsive-card-table.responsive-heat-table', [
+      'td.card-pos',
+      'td.card-pilot',
+      'td.num.card-metric[data-label="Lap"]',
+      'td.num.card-metric[data-label="Gate"]',
+      'td.num.card-metric[data-label="Time"]',
+      'td.num.muted.card-metric[data-label="Gap"]',
+      'td.card-status',
+    ]);
+  });
+
+  it('exposes responsive card classes and data-labels on RaceDetailView and TimeTrialTable', () => {
+    const wrapper = mount(RaceDetailView, {
+      ...MOBILE_MOUNT_OPTS,
+      props: { raceSlug: '01-opener', races: [RACE_ONE] },
+    });
+
+    expectRowCells(wrapper, 'table.responsive-card-table.responsive-overall-table', [
+      'td.card-pos',
+      'td.card-pilot',
+      'td.num.card-metric[data-label="TT Rank"]',
+      'td.card-status',
+      'td.num.card-metric[data-label="Final Pts"]',
+      'td.num.card-metric[data-label="Best Race Lap"]',
+    ]);
+    expectRowCells(wrapper, 'table.responsive-card-table.responsive-tt-table', [
+      'td.card-pos',
+      'td.card-pilot',
+      'td.card-status',
+      'td.num-inline.card-metric[data-label="Qualifying"]',
+      'td.num.muted.card-metric[data-label="Gap"]',
+      'td.num.card-metric[data-label="Best Lap"]',
+      'td.num.card-metric[data-label="Runs"]',
+    ]);
+  });
+
+  it('exposes responsive card classes and data-labels on FinalRaceSummary tables', async () => {
+    const adapter = new FakeRaceFeedAdapter();
+    const wrapper = mount(LiveRaceView, { ...MOBILE_MOUNT_OPTS, props: { adapter } });
+    adapter.emitConnectionChange(true);
+    adapter.emitMeta({
+      eventId: '09-mobile-summary',
+      title: 'Mobile Summary Cup',
+      trackName: 'Arena',
+      phase: 'finalsRunning',
+      active: true,
+      updatedAt: 2_000,
+    });
+    adapter.emitBracket({
+      timeTrials: RACE_ONE.result.timeTrials,
+      finals: RACE_ONE.result.finals,
+      updatedAt: 2_000,
+    });
+    adapter.emitActiveHeat(null);
+    await wrapper.vm.$nextTick();
+
+    expectRowCells(wrapper, 'table.responsive-card-table.responsive-final-table', [
+      'td.card-pos',
+      'td.card-pilot',
+      'td.card-status',
+      'td.num.card-metric[data-label="Points"]',
+      'td.num.card-metric[data-label="Best Race Lap"]',
+    ]);
+    expectRowCells(wrapper, 'table.final-tt-table.responsive-card-table.responsive-final-tt-table', [
+      'td.card-pos',
+      'td.card-pilot',
+      'td.num.card-metric[data-label="3-Lap"]',
+      'td.num.card-metric[data-label="Best Lap"]',
+    ]);
+  });
+
+  it('exposes sticky wrapper and sticky Pos/Pilot columns on CupStandingsView', () => {
+    const summary = computeCupStandings(TEST_CONFIG, [RACE_ONE, RACE_TWO]);
+    const wrapper = mount(CupStandingsView, {
+      ...MOBILE_MOUNT_OPTS,
+      props: { dataset: { cupId: TEST_CONFIG.cupId, summary } },
+    });
+
+    expect(wrapper.find('.table-wrap.sticky-table-wrap').exists()).toBe(true);
+    const table = wrapper.find('.sticky-table-wrap table.cup-standings-table');
+    expect(table.exists()).toBe(true);
+    expect(table.find('thead th.sticky-col.sticky-col-pos').exists()).toBe(true);
+    expect(table.find('thead th.sticky-col.sticky-col-pilot').exists()).toBe(true);
+    expect(table.find('tbody td.sticky-col.sticky-col-pos').exists()).toBe(true);
+    expect(table.find('tbody td.sticky-col.sticky-col-pilot').exists()).toBe(true);
+  });
+});

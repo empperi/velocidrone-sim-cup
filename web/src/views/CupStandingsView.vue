@@ -99,12 +99,12 @@ function raceLinkPath(cupId: string, raceSlug: string): string {
         <span class="badge">{{ activeDataset.summary.standings.length }} Pilots</span>
       </div>
 
-      <div class="table-wrap">
-        <table>
+      <div class="table-wrap sticky-table-wrap">
+        <table class="cup-standings-table">
           <thead>
             <tr>
-              <th>Pos</th>
-              <th>Pilot</th>
+              <th class="sticky-col sticky-col-pos">Pos</th>
+              <th class="sticky-col sticky-col-pilot">Pilot</th>
               <th
                 v-for="race in activeDataset.summary.races"
                 :key="race.raceSlug"
@@ -123,12 +123,12 @@ function raceLinkPath(cupId: string, raceSlug: string): string {
               v-for="pilot in activeDataset.summary.standings"
               :key="pilot.pilotKey"
             >
-              <td>
+              <td class="sticky-col sticky-col-pos">
                 <span class="rank-pill" :class="podiumRankClass(pilot.rank)">
                   #{{ pilot.rank }}
                 </span>
               </td>
-              <td><strong>{{ pilot.pilotName }}</strong></td>
+              <td class="sticky-col sticky-col-pilot"><strong>{{ pilot.pilotName }}</strong></td>
               <td
                 v-for="race in activeDataset.summary.races"
                 :key="race.raceSlug"

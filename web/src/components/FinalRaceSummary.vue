@@ -49,7 +49,7 @@ const orderedTimeTrials = computed(() => sortTimeTrialEntries(props.timeTrials))
       </div>
 
       <div class="table-wrap">
-        <table>
+        <table class="responsive-card-table responsive-final-table">
           <thead>
             <tr>
               <th>#</th>
@@ -66,21 +66,21 @@ const orderedTimeTrials = computed(() => sortTimeTrialEntries(props.timeTrials))
               :class="{ 'is-fastest-lap': row.isFastestRaceLap }"
               :data-fastest-lap="row.isFastestRaceLap ? 'true' : undefined"
             >
-              <td>
+              <td class="card-pos">
                 <span class="rank-pill" :class="podiumRankClass(row.overallRank)">
                   #{{ row.overallRank }}
                 </span>
               </td>
-              <td>
+              <td class="card-pilot">
                 <strong>{{ row.pilotName }}</strong>
               </td>
-              <td>
+              <td class="card-status">
                 <span class="badge">{{ row.finalLabel }}</span>
               </td>
-              <td class="num">
+              <td class="num card-metric" data-label="Points">
                 <strong>{{ row.finalPoints }}</strong>
               </td>
-              <td class="num">
+              <td class="num card-metric" data-label="Best Race Lap">
                 <span class="fastest-lap-cell">
                   <span v-if="row.isFastestRaceLap" class="fastest-lap-badge">FL</span>
                   <span>
@@ -101,7 +101,7 @@ const orderedTimeTrials = computed(() => sortTimeTrialEntries(props.timeTrials))
       </div>
 
       <div v-if="orderedTimeTrials.length > 0" class="table-wrap">
-        <table class="final-tt-table">
+        <table class="final-tt-table responsive-card-table responsive-final-tt-table">
           <thead>
             <tr>
               <th>#</th>
@@ -115,16 +115,16 @@ const orderedTimeTrials = computed(() => sortTimeTrialEntries(props.timeTrials))
               v-for="entry in orderedTimeTrials"
               :key="pilotRowKey(entry.pilotName, entry.uid)"
             >
-              <td>
+              <td class="card-pos">
                 <span class="rank-pill" :class="podiumRankClass(entry.rank)">
                   #{{ entry.rank }}
                 </span>
               </td>
-              <td>
+              <td class="card-pilot">
                 <strong>{{ entry.pilotName }}</strong>
               </td>
-              <td class="num">{{ formatTimeTrialThreeLap(entry) }}</td>
-              <td class="num">{{ formatTimeTrialSingleLap(entry) }}</td>
+              <td class="num card-metric" data-label="3-Lap">{{ formatTimeTrialThreeLap(entry) }}</td>
+              <td class="num card-metric" data-label="Best Lap">{{ formatTimeTrialSingleLap(entry) }}</td>
             </tr>
           </tbody>
         </table>

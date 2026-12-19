@@ -47,7 +47,7 @@ function toggleCollapsed(): void {
     </div>
 
     <div v-if="!isCollapsed" class="table-wrap">
-      <table>
+      <table class="responsive-card-table responsive-tt-table">
         <thead>
           <tr>
             <th>Rank</th>
@@ -61,21 +61,21 @@ function toggleCollapsed(): void {
         </thead>
         <TransitionGroup name="row-move" tag="tbody">
           <tr v-for="entry in orderedEntries" :key="pilotRowKey(entry.pilotName, entry.uid)">
-            <td>
+            <td class="card-pos">
               <span class="rank-pill" :class="podiumRankClass(entry.rank)">
                 #{{ entry.rank }}
               </span>
             </td>
-            <td><strong>{{ entry.pilotName }}</strong></td>
-            <td>
+            <td class="card-pilot"><strong>{{ entry.pilotName }}</strong></td>
+            <td class="card-status">
               <span class="badge badge-tier">{{ timeTrialTierBadge(entry.metric) }}</span>
             </td>
-            <td class="num-inline">{{ formatTimeTrialMetric(entry.metric) }}</td>
-            <td class="num muted">{{ formatTimeTrialGap(leader, entry) }}</td>
-            <td class="num">
+            <td class="num-inline card-metric" data-label="Qualifying">{{ formatTimeTrialMetric(entry.metric) }}</td>
+            <td class="num muted card-metric" data-label="Gap">{{ formatTimeTrialGap(leader, entry) }}</td>
+            <td class="num card-metric" data-label="Best Lap">
               {{ entry.bestLapMs !== null ? formatRaceTimeMs(entry.bestLapMs) : '--' }}
             </td>
-            <td class="num">{{ entry.runsCount }}</td>
+            <td class="num card-metric" data-label="Runs">{{ entry.runsCount }}</td>
           </tr>
         </TransitionGroup>
       </table>

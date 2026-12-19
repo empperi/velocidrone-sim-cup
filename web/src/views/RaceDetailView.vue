@@ -76,7 +76,7 @@ const fastestLapCallout = computed<string | null>(() => {
         </div>
 
         <div class="table-wrap">
-          <table>
+          <table class="responsive-card-table responsive-overall-table">
             <thead>
               <tr>
                 <th>Overall</th>
@@ -94,16 +94,16 @@ const fastestLapCallout = computed<string | null>(() => {
                 :class="{ 'is-fastest-lap': row.isFastestRaceLap }"
                 :data-fastest-lap="row.isFastestRaceLap ? 'true' : undefined"
               >
-                <td>
+                <td class="card-pos">
                   <span class="rank-pill" :class="podiumRankClass(row.overallRank)">
                     #{{ row.overallRank }}
                   </span>
                 </td>
-                <td><strong>{{ row.pilotName }}</strong></td>
-                <td class="num">#{{ row.timeTrialRank }}</td>
-                <td>{{ row.finalLabel }}</td>
-                <td class="num"><strong>{{ row.finalPoints }}</strong></td>
-                <td class="num">
+                <td class="card-pilot"><strong>{{ row.pilotName }}</strong></td>
+                <td class="num card-metric" data-label="TT Rank">#{{ row.timeTrialRank }}</td>
+                <td class="card-status">{{ row.finalLabel }}</td>
+                <td class="num card-metric" data-label="Final Pts"><strong>{{ row.finalPoints }}</strong></td>
+                <td class="num card-metric" data-label="Best Race Lap">
                   <span class="fastest-lap-cell">
                     <span v-if="row.isFastestRaceLap" class="fastest-lap-badge">FL</span>
                     <span>

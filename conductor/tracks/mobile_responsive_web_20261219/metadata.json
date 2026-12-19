@@ -1,8 +1,8 @@
 {
   "track_id": "mobile_responsive_web_20261219",
   "type": "feature",
-  "status": "new",
+  "status": "completed",
   "description": "Mobile-responsive web layout (<= 640px) eliminating horizontal scrollbars on phone screens via compact stacked cards for Active Heat, Time Trials, Final Race Standings, and Race Detail, sticky-Pilot inner scrolling for multi-round Cup Standings, polished mobile chrome/spacing, and visual verification at 375px and 390px viewports while leaving the 1920x1080 OBS /overlay untouched.",
   "created_at": "2026-12-19T20:20:00+02:00",
-  "updated_at": "2026-12-19T20:20:00+02:00"
+  "updated_at": "2026-12-19T20:27:00+02:00"
 }

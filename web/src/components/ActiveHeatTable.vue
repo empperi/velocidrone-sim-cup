@@ -46,7 +46,7 @@ const { orderedPilots, displayPilotGap, flashKind, flashRowClass } = useActiveHe
     </div>
 
     <div class="table-wrap">
-      <table class="heat-table">
+      <table class="heat-table responsive-card-table responsive-heat-table">
         <colgroup>
           <col style="width: 78px">
           <col>
@@ -76,12 +76,12 @@ const { orderedPilots, displayPilotGap, flashKind, flashRowClass } = useActiveHe
             :data-lap-flash="flashKind(pilot) ?? undefined"
             :style="{ '--pilot-color': normalizePilotColor(pilot.colour) }"
           >
-            <td>
+            <td class="card-pos">
               <span class="rank-pill" :class="podiumRankClass(pilot.position)">
                 P{{ pilot.position }}
               </span>
             </td>
-            <td>
+            <td class="card-pilot">
               <div class="pilot-cell">
                 <span
                   class="pilot-swatch"
@@ -97,11 +97,11 @@ const { orderedPilots, displayPilotGap, flashKind, flashRowClass } = useActiveHe
                 </span>
               </div>
             </td>
-            <td class="num"><strong>{{ pilot.lap }}</strong></td>
-            <td class="num">{{ pilot.gate }}</td>
-            <td class="num">{{ formatRaceTimeMs(pilot.timeMs) }}</td>
-            <td class="num muted">{{ displayPilotGap(pilot) }}</td>
-            <td>
+            <td class="num card-metric" data-label="Lap"><strong>{{ pilot.lap }}</strong></td>
+            <td class="num card-metric" data-label="Gate">{{ pilot.gate }}</td>
+            <td class="num card-metric" data-label="Time">{{ formatRaceTimeMs(pilot.timeMs) }}</td>
+            <td class="num muted card-metric" data-label="Gap">{{ displayPilotGap(pilot) }}</td>
+            <td class="card-status">
               <span v-if="pilot.finished" class="badge badge-bump">Finished</span>
               <span v-else class="badge badge-flying">Flying</span>
             </td>
