@@ -189,6 +189,7 @@ Download the prebuilt archive matching your Race Director machine from **GitHub 
 
 - **`vd-cli-latest`** — rolling prerelease updated from `main` for the latest build.
 - **`v*` tags** — immutable versioned releases for pinned event setups.
+  - **Release verification checklist:** Cut an immutable `v0.1.0` tag (`git tag v0.1.0 && git push origin v0.1.0`) to verify the non-prerelease GitHub Release workflow path builds and publishes all platform archives and `SHA256SUMS.txt`.
 
 | Platform | Archive |
 | :--- | :--- |
@@ -274,10 +275,28 @@ When running a live session or local replay, open `http://127.0.0.1:<PORT>/overl
    - `replay` stays local-only by default; pass `--firebase` to opt into streaming to Firebase.
    - Auth resolution precedence is `VD_FIREBASE_AUTH` → `VD_FIREBASE_REFRESH_TOKEN` + `VD_FIREBASE_API_KEY` → stored credentials file. A loopback safety guard skips auto-loading the default production credentials file when targeting `127.0.0.1`, `localhost`, or `[::1]` (unless `--auth-file` is passed explicitly).
 
-6. After rehearsals or cancelled events, clear `/live` so spectators see the **Offline** state:
+6. Scaffold starter configuration files on a new Race Director machine with `vd-cli init`:
+
+   ```bash
+   vd-cli init --dir ./event-config --cup-id 2026-cup --cup-title "2026 Sim Cup"
+   ```
+
+   - Writes starter `vd-cli.toml` and `cup-config.json` files inside the target directory (`--dir` defaults to the current directory).
+   - Customize defaults with `--cup-id` and `--cup-title`; pass `--force` to overwrite existing files.
+
+7. Race-night heartbeat and client staleness behavior:
+
+   - While broadcasting to Firebase, `vd-cli` refreshes `/live/meta` with a heartbeat every **60 seconds** (`updatedAt` updated even during quiet periods between heats).
+   - Web clients (`/live` and live `/overlay`) enforce a **3-minute (`180_000 ms`)** staleness timeout: if `meta.active` remains `true` without a fresh `updatedAt` for more than `180_000 ms`, the client automatically transitions to **Offline** and displays a heartbeat timeout notice until a fresh heartbeat arrives.
+
+8. After rehearsals or cancelled events, clear `/live` or remove test records from RTDB:
 
    ```bash
    vd-cli live clear
+   vd-cli cup delete-race <race-slug> --cup-id <cup-id>
+   vd-cli cup delete-cup <cup-id>
    ```
 
-7. Local Firebase RTDB Emulator runs continue to use `VD_FIREBASE_AUTH=owner`.
+   - Both `delete-race` and `delete-cup` prompt for interactive confirmation before deleting data from Firebase RTDB; pass `--yes` to confirm non-interactively.
+
+9. Local Firebase RTDB Emulator runs continue to use `VD_FIREBASE_AUTH=owner`.

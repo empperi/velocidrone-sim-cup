@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 import { useDefaultRtdbUrl } from '../adapters/firebaseHostingConfig';
 import type { RaceFeedAdapter } from '../adapters/types';
+import type { Clock } from '../clock';
 import OverlayBracketCard from '../components/overlay/OverlayBracketCard.vue';
 import OverlayCountdownCard from '../components/overlay/OverlayCountdownCard.vue';
 import OverlayPositionTower from '../components/overlay/OverlayPositionTower.vue';
@@ -21,6 +22,8 @@ import { resolveActiveFinalIndex } from '../viewHelpers';
 const props = defineProps<{
   readonly adapter?: RaceFeedAdapter | undefined;
   readonly search?: string | undefined;
+  readonly clock?: Clock | undefined;
+  readonly staleAfterMs?: number | undefined;
 }>();
 
 function currentLocation(): OverlayLocationLike {
@@ -36,7 +39,13 @@ const options = computed(() => parseOverlayOptions(resolvedSearch));
 const resolvedAdapter =
   props.adapter ?? selectOverlayAdapter(resolvedSearch, currentLocation(), useDefaultRtdbUrl());
 
-const { status, meta, bracket, activeHeat } = useLiveRaceFeed(resolvedAdapter);
+const effectiveStaleAfterMs =
+  options.value.demo !== false ? Number.POSITIVE_INFINITY : props.staleAfterMs;
+
+const { status, meta, bracket, activeHeat } = useLiveRaceFeed(resolvedAdapter, {
+  clock: props.clock,
+  staleAfterMs: effectiveStaleAfterMs,
+});
 
 const phase = computed<EventPhase | null>(() => meta.value?.phase ?? activeHeat.value?.phase ?? null);
 const finals = computed(() => bracket.value?.finals ?? []);

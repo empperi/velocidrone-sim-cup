@@ -2,9 +2,29 @@ import { computed, onScopeDispose, shallowRef, type ComputedRef, type ShallowRef
 import { FirebaseRtdbAdapter } from '../adapters/firebaseRtdbAdapter';
 import { LocalWebSocketAdapter } from '../adapters/localWsAdapter';
 import type { RaceFeedAdapter, RaceFeedCallbacks } from '../adapters/types';
+import { SystemClock, type Clock, type UnixMicros } from '../clock';
 import type { LiveActiveHeat } from '../generated/LiveActiveHeat';
 import type { LiveBracketState } from '../generated/LiveBracketState';
 import type { LiveEventMeta } from '../generated/LiveEventMeta';
+
+/**
+ * Default timeout after which an active `/live/meta` snapshot is treated as stale.
+ */
+export const DEFAULT_LIVE_STALE_TIMEOUT_MS = 180_000;
+
+/**
+ * Default interval for re-evaluating `/live/meta` staleness against the clock.
+ */
+export const DEFAULT_STALE_CHECK_INTERVAL_MS = 15_000;
+
+/**
+ * Optional clock and staleness thresholds for {@link useLiveRaceFeed}.
+ */
+export interface UseLiveRaceFeedOptions {
+  readonly clock?: Clock | undefined;
+  readonly staleAfterMs?: number | undefined;
+  readonly checkIntervalMs?: number | undefined;
+}
 
 /**
  * High-level UI connection phase derived from transport state and event `active` flag.
@@ -16,10 +36,27 @@ export type LiveConnectionStatus = 'connecting' | 'live' | 'offline';
  */
 export interface LiveRaceFeedState {
   readonly status: ComputedRef<LiveConnectionStatus>;
+  readonly isStale: ComputedRef<boolean>;
   readonly connected: ShallowRef<boolean>;
   readonly meta: ShallowRef<LiveEventMeta | null>;
   readonly bracket: ShallowRef<LiveBracketState | null>;
   readonly activeHeat: ShallowRef<LiveActiveHeat | null>;
+}
+
+/**
+ * Returns `true` when an active live metadata snapshot has exceeded `staleAfterMs`.
+ */
+export function isMetaStale(
+  meta: LiveEventMeta | null,
+  now: UnixMicros,
+  staleAfterMs: number = DEFAULT_LIVE_STALE_TIMEOUT_MS,
+): boolean {
+  return (
+    meta !== null &&
+    meta.active &&
+    Number.isFinite(staleAfterMs) &&
+    now - meta.updatedAt > staleAfterMs * 1000
+  );
 }
 
 interface FeedWatermarks {
@@ -78,11 +115,12 @@ function deriveLiveStatus(
   hasConnectedOnce: boolean,
   meta: LiveEventMeta | null,
   receivedEmptyMeta: boolean,
+  isStale: boolean,
 ): LiveConnectionStatus {
   if (!connected) {
     return hasConnectedOnce ? 'offline' : 'connecting';
   }
-  if (receivedEmptyMeta) {
+  if (receivedEmptyMeta || isStale) {
     return 'offline';
   }
   if (meta !== null && !meta.active) {
@@ -173,7 +211,7 @@ interface FeedStore {
   readonly callbacks: RaceFeedCallbacks;
 }
 
-function createFeedState(): FeedStore {
+function createFeedState(onMetaReceived: () => void): FeedStore {
   const hasConnectedOnce = shallowRef(false);
   const connected = shallowRef(false);
   const receivedEmptyMeta = shallowRef(false);
@@ -189,7 +227,10 @@ function createFeedState(): FeedStore {
     receivedEmptyMeta.value = next.receivedEmptyMeta;
   };
   const callbacks: RaceFeedCallbacks = {
-    onMeta: (nextMeta) => commit(transitionMeta(snapshot, nextMeta)),
+    onMeta: (nextMeta) => {
+      onMetaReceived();
+      commit(transitionMeta(snapshot, nextMeta));
+    },
     onBracket: (nextBracket) => commit(transitionBracket(snapshot, nextBracket)),
     onActiveHeat: (nextHeat) => commit(transitionActiveHeat(snapshot, nextHeat)),
     onConnectionChange(isConnected: boolean): void {
@@ -203,20 +244,63 @@ function createFeedState(): FeedStore {
   return { connected, hasConnectedOnce, receivedEmptyMeta, meta, bracket, activeHeat, callbacks };
 }
 
+interface ResolvedFeedOptions {
+  readonly clock: Clock;
+  readonly staleAfterMs: number;
+  readonly checkIntervalMs: number;
+}
+
+function resolveFeedOptions(options?: UseLiveRaceFeedOptions): ResolvedFeedOptions {
+  return {
+    clock: options?.clock ?? new SystemClock(),
+    staleAfterMs: options?.staleAfterMs ?? DEFAULT_LIVE_STALE_TIMEOUT_MS,
+    checkIntervalMs: options?.checkIntervalMs ?? DEFAULT_STALE_CHECK_INTERVAL_MS,
+  };
+}
+
+function startStaleCheckTimer(
+  staleAfterMs: number,
+  checkIntervalMs: number,
+  onTick: () => void,
+): () => void {
+  if (!Number.isFinite(staleAfterMs) || checkIntervalMs <= 0) {
+    return () => undefined;
+  }
+  const timer = setInterval(onTick, checkIntervalMs);
+  return () => clearInterval(timer);
+}
+
 /**
  * Thin Vue composable binding a {@link RaceFeedAdapter} into `shallowRef` snapshots.
  */
-export function useLiveRaceFeed(adapter: RaceFeedAdapter): LiveRaceFeedState {
+export function useLiveRaceFeed(
+  adapter: RaceFeedAdapter,
+  options?: UseLiveRaceFeedOptions,
+): LiveRaceFeedState {
+  const { clock, staleAfterMs, checkIntervalMs } = resolveFeedOptions(options);
+  const nowMicros = shallowRef<UnixMicros>(clock.now());
+  const sampleNow = (): void => {
+    nowMicros.value = clock.now();
+  };
   const { connected, hasConnectedOnce, receivedEmptyMeta, meta, bracket, activeHeat, callbacks } =
-    createFeedState();
+    createFeedState(sampleNow);
+  const isStale = computed<boolean>(() => isMetaStale(meta.value, nowMicros.value, staleAfterMs));
   const status = computed<LiveConnectionStatus>(() =>
-    deriveLiveStatus(connected.value, hasConnectedOnce.value, meta.value, receivedEmptyMeta.value),
+    deriveLiveStatus(
+      connected.value,
+      hasConnectedOnce.value,
+      meta.value,
+      receivedEmptyMeta.value,
+      isStale.value,
+    ),
   );
   const unsubscribe = adapter.subscribe(callbacks);
+  const stopTimer = startStaleCheckTimer(staleAfterMs, checkIntervalMs, sampleNow);
 
   onScopeDispose(() => {
+    stopTimer();
     unsubscribe();
   });
 
-  return { status, connected, meta, bracket, activeHeat };
+  return { status, isStale, connected, meta, bracket, activeHeat };
 }

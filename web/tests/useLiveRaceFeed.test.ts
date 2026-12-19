@@ -1,8 +1,27 @@
 import { effectScope } from 'vue';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { FakeRaceFeedAdapter } from '../src/adapters/fakeAdapter';
-import { unixMicros } from '../src/clock';
-import { useLiveRaceFeed } from '../src/composables/useLiveRaceFeed';
+import { FakeClock, unixMicros } from '../src/clock';
+import {
+  DEFAULT_LIVE_STALE_TIMEOUT_MS,
+  DEFAULT_STALE_CHECK_INTERVAL_MS,
+  isMetaStale,
+  useLiveRaceFeed,
+  type LiveRaceFeedState,
+  type UseLiveRaceFeedOptions,
+} from '../src/composables/useLiveRaceFeed';
+
+function mountFeed(
+  adapter: FakeRaceFeedAdapter,
+  options?: UseLiveRaceFeedOptions,
+): { readonly feed: LiveRaceFeedState; readonly stop: () => void } {
+  const scope = effectScope();
+  const feed = scope.run(() => useLiveRaceFeed(adapter, options));
+  if (feed === undefined) {
+    throw new Error('useLiveRaceFeed scope returned undefined');
+  }
+  return { feed, stop: () => scope.stop() };
+}
 import type { LiveActiveHeat } from '../src/generated/LiveActiveHeat';
 import type { LiveBracketState } from '../src/generated/LiveBracketState';
 import type { LiveEventMeta } from '../src/generated/LiveEventMeta';
@@ -51,8 +70,9 @@ function makeActiveHeat(updatedAt: number, heatNumber: number): LiveActiveHeat {
 describe('useLiveRaceFeed', () => {
   it('ignores stale meta and bracket updates while applying newer updates', () => {
     const adapter = new FakeRaceFeedAdapter();
+    const clock = new FakeClock(unixMicros(10_000));
     const scope = effectScope();
-    const feed = scope.run(() => useLiveRaceFeed(adapter));
+    const feed = scope.run(() => useLiveRaceFeed(adapter, { clock }));
     if (feed === undefined) {
       throw new Error('useLiveRaceFeed scope returned undefined');
     }
@@ -77,8 +97,9 @@ describe('useLiveRaceFeed', () => {
 
   it('ignores stale activeHeat updates while allowing null clears and subsequent heats', () => {
     const adapter = new FakeRaceFeedAdapter();
+    const clock = new FakeClock(unixMicros(10_000));
     const scope = effectScope();
-    const feed = scope.run(() => useLiveRaceFeed(adapter));
+    const feed = scope.run(() => useLiveRaceFeed(adapter, { clock }));
     if (feed === undefined) {
       throw new Error('useLiveRaceFeed scope returned undefined');
     }
@@ -98,8 +119,9 @@ describe('useLiveRaceFeed', () => {
 
   it('resets monotonicity watermarks on reconnect so restarted replays update immediately', () => {
     const adapter = new FakeRaceFeedAdapter();
+    const clock = new FakeClock(unixMicros(10_000));
     const scope = effectScope();
-    const feed = scope.run(() => useLiveRaceFeed(adapter));
+    const feed = scope.run(() => useLiveRaceFeed(adapter, { clock }));
     if (feed === undefined) {
       throw new Error('useLiveRaceFeed scope returned undefined');
     }
@@ -130,8 +152,9 @@ describe('useLiveRaceFeed', () => {
 
   it('transitions to offline, clears state, and resets watermarks on null meta', () => {
     const adapter = new FakeRaceFeedAdapter();
+    const clock = new FakeClock(unixMicros(10_000));
     const scope = effectScope();
-    const feed = scope.run(() => useLiveRaceFeed(adapter));
+    const feed = scope.run(() => useLiveRaceFeed(adapter, { clock }));
     if (feed === undefined) {
       throw new Error('useLiveRaceFeed scope returned undefined');
     }
@@ -153,5 +176,60 @@ describe('useLiveRaceFeed', () => {
     expect(feed.meta.value?.title).toBe('Fresh Event');
 
     scope.stop();
+  });
+
+  it('transitions from live to offline on heartbeat timeout and recovers on fresh meta', () => {
+    vi.useFakeTimers();
+    try {
+      const baseMicros = unixMicros(1_700_000_000_000_000);
+      const clock = new FakeClock(baseMicros);
+      const adapter = new FakeRaceFeedAdapter();
+      const { feed, stop } = mountFeed(adapter, {
+        clock,
+        staleAfterMs: DEFAULT_LIVE_STALE_TIMEOUT_MS,
+        checkIntervalMs: DEFAULT_STALE_CHECK_INTERVAL_MS,
+      });
+
+      adapter.emitConnectionChange(true);
+      adapter.emitMeta(makeMeta(baseMicros, 'Heartbeat Event'));
+      expect(feed.status.value).toBe('live');
+      expect(feed.isStale.value).toBe(false);
+
+      clock.advanceMs(DEFAULT_LIVE_STALE_TIMEOUT_MS);
+      vi.advanceTimersByTime(DEFAULT_STALE_CHECK_INTERVAL_MS);
+      expect(feed.status.value).toBe('live');
+      expect(feed.isStale.value).toBe(false);
+
+      clock.advanceMs(1);
+      vi.advanceTimersByTime(DEFAULT_STALE_CHECK_INTERVAL_MS);
+      expect(feed.isStale.value).toBe(true);
+      expect(feed.status.value).toBe('offline');
+
+      adapter.emitMeta(makeMeta(clock.now(), 'Heartbeat Event'));
+      expect(feed.isStale.value).toBe(false);
+      expect(feed.status.value).toBe('live');
+
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('isMetaStale', () => {
+  const baseMicros = unixMicros(1_700_000_000_000_000);
+
+  it('evaluates null, inactive, fresh, boundary, overdue, and infinite thresholds', () => {
+    const activeMeta = makeMeta(baseMicros, 'Live');
+    const inactiveMeta: LiveEventMeta = { ...activeMeta, active: false };
+
+    expect(isMetaStale(null, unixMicros(baseMicros + 500_000_000))).toBe(false);
+    expect(isMetaStale(inactiveMeta, unixMicros(baseMicros + 500_000_000))).toBe(false);
+    expect(isMetaStale(activeMeta, unixMicros(baseMicros + 60_000_000))).toBe(false);
+    expect(isMetaStale(activeMeta, unixMicros(baseMicros + 180_000_000))).toBe(false);
+    expect(isMetaStale(activeMeta, unixMicros(baseMicros + 180_001_000))).toBe(true);
+    expect(
+      isMetaStale(activeMeta, unixMicros(baseMicros + 999_000_000_000), Number.POSITIVE_INFINITY),
+    ).toBe(false);
   });
 });

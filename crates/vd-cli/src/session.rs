@@ -36,6 +36,10 @@ const FIREBASE_CHANNEL_CAPACITY: usize = 256;
 const LOCAL_HUB_CAPACITY: usize = 128;
 const MAX_RECENT_LOGS: usize = 50;
 const MAX_ALERTS: usize = 20;
+const LOCAL_WS_SHUTDOWN_DRAIN: Duration = Duration::from_millis(500);
+
+/// Default interval between periodic `/live/meta` heartbeat refreshes during live sessions (`60s`).
+pub const DEFAULT_LIVE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Live telemetry source or replay connection status exposed to the TUI and tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -367,6 +371,24 @@ impl SessionRunner {
         }
     }
 
+    async fn emit_heartbeat(&mut self, now: UnixMicros) {
+        if !self.state.active {
+            return;
+        }
+        self.state.updated_at = now;
+        let meta = self.state.to_live_meta();
+        self.outputs.hub.update_meta(meta.clone()).await;
+        self.outputs.send_firebase(FirebaseSinkUpdate::Meta(meta));
+    }
+
+    async fn publish_offline_meta(&self, now: UnixMicros) {
+        let mut meta = self.state.to_live_meta();
+        meta.active = false;
+        meta.updated_at = now;
+        self.outputs.hub.update_meta(meta.clone()).await;
+        self.outputs.send_firebase(FirebaseSinkUpdate::Meta(meta));
+    }
+
     fn set_connected(&mut self, remote_addr: &str) {
         self.connection = ConnectionStatus::Connected(remote_addr.to_owned());
         self.alerts
@@ -635,12 +657,32 @@ fn warn_missing_firebase_auth(
     });
 }
 
-/// Orchestrates a live Velocidrone tournament session (`WebSocket` capture + `vd-core` + sinks).
+/// Orchestrates a live Velocidrone tournament session (`WebSocket` capture + `vd-core` + sinks)
+/// using [`DEFAULT_LIVE_HEARTBEAT_INTERVAL`] for `/live/meta` heartbeats.
 pub async fn run_live_session<C: Clock + Clone + 'static>(
     options: ResolvedRunOptions,
     clock: C,
     initial_state: Option<EventState>,
     channels: SessionChannels,
+) -> anyhow::Result<EventState> {
+    run_live_session_with_heartbeat(
+        options,
+        clock,
+        initial_state,
+        channels,
+        DEFAULT_LIVE_HEARTBEAT_INTERVAL,
+    )
+    .await
+}
+
+/// Orchestrates a live Velocidrone tournament session (`WebSocket` capture + `vd-core` + sinks)
+/// with an explicit interval for periodic `/live/meta` heartbeat refreshes.
+pub async fn run_live_session_with_heartbeat<C: Clock + Clone + 'static>(
+    options: ResolvedRunOptions,
+    clock: C,
+    initial_state: Option<EventState>,
+    channels: SessionChannels,
+    heartbeat_interval: Duration,
 ) -> anyhow::Result<EventState> {
     let target_url =
         resolve_target_url(options.velocidrone_url.as_deref(), options.velocidrone_port)?;
@@ -682,6 +724,7 @@ pub async fn run_live_session<C: Clock + Clone + 'static>(
         live_ctx,
         channels.cmd_rx,
         channels.shutdown_rx,
+        heartbeat_interval,
     )
     .await
 }
@@ -749,6 +792,7 @@ async fn run_live_runner<C: Clock + Clone + 'static>(
     ctx: LiveTaskContext,
     cmd_rx: mpsc::Receiver<DirectorCommand>,
     shutdown_rx: watch::Receiver<bool>,
+    heartbeat_interval: Duration,
 ) -> anyhow::Result<EventState> {
     runner.push_log(format!(
         "Live session started (target: {}, capture: {})",
@@ -764,7 +808,17 @@ async fn run_live_runner<C: Clock + Clone + 'static>(
         clock.clone(),
         ctx.aux_shutdown_rx,
     );
-    drive_live_loop(&mut runner, clock, tap_rx, notify_rx, cmd_rx, shutdown_rx).await;
+    drive_live_loop(
+        &mut runner,
+        clock,
+        tap_rx,
+        notify_rx,
+        cmd_rx,
+        shutdown_rx,
+        heartbeat_interval,
+    )
+    .await;
+    runner.publish_offline_meta(clock.now()).await;
     let capture_res = finish_live_tasks(
         ctx.aux_shutdown_tx,
         capture_handle,
@@ -956,12 +1010,18 @@ fn spawn_firebase_if_configured(
 async fn finish_live_tasks(
     aux_shutdown_tx: watch::Sender<bool>,
     capture_handle: JoinHandle<Result<CaptureSummary, ProtocolError>>,
-    ws_handle: JoinHandle<Result<(), vd_sinks::SinkError>>,
+    mut ws_handle: JoinHandle<Result<(), vd_sinks::SinkError>>,
     fb_handle: Option<JoinHandle<()>>,
 ) -> anyhow::Result<CaptureSummary> {
     let _ = aux_shutdown_tx.send(true);
     let capture_res = capture_handle.await.context("capture task panicked")?;
-    let _ = ws_handle.await;
+    if tokio::time::timeout(LOCAL_WS_SHUTDOWN_DRAIN, &mut ws_handle)
+        .await
+        .is_err()
+    {
+        ws_handle.abort();
+        let _ = ws_handle.await;
+    }
     if let Some(handle) = fb_handle {
         let _ = handle.await;
     }
@@ -1052,9 +1112,14 @@ async fn drive_live_loop<C: Clock>(
     notify_rx: mpsc::UnboundedReceiver<CaptureNotification>,
     cmd_rx: mpsc::Receiver<DirectorCommand>,
     mut shutdown_rx: watch::Receiver<bool>,
+    heartbeat_interval: Duration,
 ) {
     let mut notify_opt = Some(notify_rx);
     let mut cmd_opt = Some(cmd_rx);
+    let period = heartbeat_interval.max(Duration::from_millis(1));
+    let mut heartbeat = tokio::time::interval(period);
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    heartbeat.reset();
     let mut step = initial_loop_step(&mut shutdown_rx);
 
     while matches!(step, LoopStep::Continue) {
@@ -1065,9 +1130,15 @@ async fn drive_live_loop<C: Clock>(
             &mut notify_opt,
             &mut cmd_opt,
             &mut shutdown_rx,
+            &mut heartbeat,
         )
         .await;
     }
+}
+
+enum LiveControl {
+    Notification(CaptureNotification),
+    Command(DirectorCommand),
 }
 
 async fn step_live<C: Clock>(
@@ -1077,19 +1148,43 @@ async fn step_live<C: Clock>(
     notify_opt: &mut Option<mpsc::UnboundedReceiver<CaptureNotification>>,
     cmd_opt: &mut Option<mpsc::Receiver<DirectorCommand>>,
     shutdown_rx: &mut watch::Receiver<bool>,
+    heartbeat: &mut tokio::time::Interval,
 ) -> LoopStep {
     tokio::select! {
         maybe_record = tap_rx.recv() => handle_live_record(runner, maybe_record).await,
-        notif = recv_unbounded_opt(notify_opt) => {
-            runner.handle_capture_notification(notif);
-            LoopStep::Continue
+        control = next_live_control(notify_opt, cmd_opt) => {
+            handle_live_control(runner, clock.now(), control).await
         }
-        cmd = recv_cmd_opt(cmd_opt) => {
-            runner.handle_command(clock.now(), cmd).await;
-            LoopStep::Continue
-        }
+        _ = heartbeat.tick() => handle_live_heartbeat(runner, clock.now()).await,
         () = wait_for_shutdown(shutdown_rx) => LoopStep::Stop,
     }
+}
+
+async fn next_live_control(
+    notify_opt: &mut Option<mpsc::UnboundedReceiver<CaptureNotification>>,
+    cmd_opt: &mut Option<mpsc::Receiver<DirectorCommand>>,
+) -> LiveControl {
+    tokio::select! {
+        notif = recv_unbounded_opt(notify_opt) => LiveControl::Notification(notif),
+        cmd = recv_cmd_opt(cmd_opt) => LiveControl::Command(cmd),
+    }
+}
+
+async fn handle_live_control(
+    runner: &mut SessionRunner,
+    now: UnixMicros,
+    control: LiveControl,
+) -> LoopStep {
+    match control {
+        LiveControl::Notification(notif) => runner.handle_capture_notification(notif),
+        LiveControl::Command(cmd) => runner.handle_command(now, cmd).await,
+    }
+    LoopStep::Continue
+}
+
+async fn handle_live_heartbeat(runner: &mut SessionRunner, now: UnixMicros) -> LoopStep {
+    runner.emit_heartbeat(now).await;
+    LoopStep::Continue
 }
 
 async fn handle_live_record(

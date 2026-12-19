@@ -10,7 +10,7 @@ use axum::Router;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode, header::AUTHORIZATION};
 use axum::routing::{patch, put};
-use futures_util::SinkExt;
+use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use tempfile::tempdir;
 use tokio::net::TcpListener;
@@ -1027,6 +1027,147 @@ async fn replay_warns_immediately_on_startup_when_firebase_auth_missing() -> any
                 if sink == "firebase-auth" && message.contains("VD_FIREBASE_AUTH")
         )
     }));
+    let _ = rtdb_stop.send(true);
+    let _ = rtdb_handle.await;
+    Ok(())
+}
+
+async fn wait_for_http_meta(
+    addr: SocketAddr,
+    mut predicate: impl FnMut(bool, UnixMicros) -> bool,
+    label: &str,
+) -> anyhow::Result<(bool, UnixMicros)> {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(meta) = fetch_http_snapshot(addr).await?.meta
+                && predicate(meta.active, meta.updated_at)
+            {
+                return Ok::<(bool, UnixMicros), anyhow::Error>((meta.active, meta.updated_at));
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("timed out waiting for HTTP meta: {label}"))?
+}
+
+fn spawn_local_ws_recorder(
+    addr: SocketAddr,
+) -> tokio::task::JoinHandle<anyhow::Result<Vec<String>>> {
+    tokio::spawn(async move {
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws")).await?;
+        let mut texts = Vec::new();
+        let mut keep_reading = true;
+        let _ = tokio::time::timeout(Duration::from_secs(5), async {
+            while keep_reading {
+                match ws.next().await {
+                    Some(Ok(Message::Text(text))) => {
+                        let body = text.to_string();
+                        keep_reading = !body.contains("\"active\":false");
+                        texts.push(body);
+                    }
+                    _ => keep_reading = false,
+                }
+            }
+            let _ = ws.close(None).await;
+        })
+        .await;
+        Ok(texts)
+    })
+}
+
+fn heartbeat_run_options(
+    dir: &Path,
+    ws_addr: SocketAddr,
+    rtdb_addr: SocketAddr,
+    checkpoint_path: PathBuf,
+) -> ResolvedRunOptions {
+    ResolvedRunOptions {
+        event_config: sample_event_config(),
+        velocidrone_url: Some(format!("ws://{ws_addr}")),
+        velocidrone_port: ws_addr.port(),
+        retry_interval: Duration::from_millis(50),
+        capture_output: Some(dir.join("live_heartbeat.jsonl")),
+        checkpoint_path,
+        export_path: Some(dir.join("event-result.json")),
+        local_ws_addr: loopback_ephemeral(),
+        firebase_url: Some(format!("http://{rtdb_addr}?ns=demo-rtdb")),
+        firebase_auth_env: "VD_FIREBASE_AUTH".to_owned(),
+        firebase_api_key: None,
+        firebase_auth_file: None,
+        firebase_auth_source: FirebaseAuthSource::StaticToken("owner".to_owned()),
+        cup_id: None,
+        headless: true,
+    }
+}
+
+fn assert_heartbeat_and_offline_rtdb_calls(calls: &[MockRtdbCall], t1: UnixMicros, t2: UnixMicros) {
+    let has_meta_patch = |active: bool, ts: UnixMicros| {
+        calls.iter().any(|c| {
+            c.method == "PATCH"
+                && c.path == "/live/meta.json"
+                && c.body["active"] == active
+                && c.body["updatedAt"] == ts.as_micros()
+        })
+    };
+    assert!(has_meta_patch(true, t1));
+    assert!(has_meta_patch(false, t2));
+    let non_meta_writes = calls.iter().filter(|c| c.path != "/live/meta.json").count();
+    assert_eq!(non_meta_writes, 2);
+}
+
+#[tokio::test]
+async fn live_session_emits_heartbeat_meta_and_marks_offline_on_shutdown() -> anyhow::Result<()> {
+    let dir = tempdir()?;
+    let checkpoint_path = dir.path().join("session_checkpoint.json");
+    let (rtdb_addr, mock_state, rtdb_stop, rtdb_handle) = spawn_mock_session_rtdb(None).await?;
+    let (ws_addr, ws_stop_tx, ws_task) = spawn_mock_ws_server(Vec::new(), None).await?;
+    let (t0, t1, t2) = (
+        UnixMicros::from_micros(1_750_000_000_000_000),
+        UnixMicros::from_micros(1_750_000_060_000_000),
+        UnixMicros::from_micros(1_750_000_070_000_000),
+    );
+    let fake_clock = Arc::new(FakeClock::new(t0));
+    let run_options =
+        heartbeat_run_options(dir.path(), ws_addr, rtdb_addr, checkpoint_path.clone());
+    let (bound_tx, bound_rx) = oneshot::channel();
+    let (handles, channels) = session_channel_pair(run_options.local_ws_addr, true, Some(bound_tx));
+    let live_task = tokio::spawn(vd_cli::session::run_live_session_with_heartbeat(
+        run_options,
+        SharedClock(fake_clock.clone()),
+        None,
+        channels,
+        Duration::from_millis(25),
+    ));
+
+    let bound_addr = bound_rx.await?;
+    let (_, initial_ts) =
+        wait_for_http_meta(bound_addr, |active, _| active, "initial active meta").await?;
+    assert_eq!(initial_ts, t0);
+    assert!(!checkpoint_path.exists());
+    let local_ws_task = spawn_local_ws_recorder(bound_addr);
+    tokio::time::sleep(Duration::from_millis(10)).await;
+
+    fake_clock.set(t1);
+    let (hb_active, _) =
+        wait_for_http_meta(bound_addr, |_, ts| ts >= t1, "heartbeat updated_at").await?;
+    assert!(hb_active);
+    assert!(!checkpoint_path.exists());
+
+    fake_clock.set(t2);
+    let _ = handles.shutdown_tx.send(true);
+    let _ = ws_stop_tx.send(true);
+    assert!(live_task.await??.active);
+    let _ = ws_task.await;
+    assert!(load_json_checkpoint::<EventState>(&checkpoint_path)?.active);
+    assert_heartbeat_and_offline_rtdb_calls(&mock_state.calls.lock().await, t1, t2);
+    assert!(
+        local_ws_task
+            .await??
+            .iter()
+            .any(|text| text.contains("\"active\":false"))
+    );
+
     let _ = rtdb_stop.send(true);
     let _ = rtdb_handle.await;
     Ok(())

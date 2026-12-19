@@ -567,6 +567,56 @@ fn clap_parses_cup_seed_and_list_subcommands() {
 }
 
 #[test]
+fn clap_parses_cup_delete_race_and_delete_cup_subcommands() {
+    let delete_race = Cli::try_parse_from([
+        "vd-cli",
+        "cup",
+        "delete-race",
+        "02-gp",
+        "--cup-id",
+        "2026-demo",
+        "--yes",
+        "--firebase-url",
+        "http://127.0.0.1:9005?ns=demo",
+        "--auth-file",
+        "auth.json",
+        "--config",
+        "vd-cli.toml",
+    ])
+    .expect("cup delete-race should parse");
+    let Commands::Cup(race_cup) = delete_race.command else {
+        panic!("expected Cup command");
+    };
+    assert_eq!(
+        race_cup.command,
+        CupCommand::DeleteRace {
+            race_slug: "02-gp".to_owned(),
+            cup_id: "2026-demo".to_owned(),
+            yes: true,
+            firebase_url: Some("http://127.0.0.1:9005?ns=demo".to_owned()),
+            auth_file: Some(PathBuf::from("auth.json")),
+            config: Some(PathBuf::from("vd-cli.toml")),
+        }
+    );
+
+    let delete_cup =
+        Cli::try_parse_from(["vd-cli", "cup", "delete-cup", "2026-demo"]).expect("cup delete-cup");
+    let Commands::Cup(cup_cmd) = delete_cup.command else {
+        panic!("expected Cup command");
+    };
+    assert_eq!(
+        cup_cmd.command,
+        CupCommand::DeleteCup {
+            cup_id: "2026-demo".to_owned(),
+            yes: false,
+            firebase_url: None,
+            auth_file: None,
+            config: None,
+        }
+    );
+}
+
+#[test]
 fn clap_parses_auth_login_and_rejects_hosting_api_key_conflict() {
     let login = Cli::try_parse_from([
         "vd-cli",

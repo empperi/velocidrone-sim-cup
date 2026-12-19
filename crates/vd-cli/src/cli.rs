@@ -47,6 +47,25 @@ pub enum Commands {
     Auth(AuthArgs),
     /// Manage ephemeral `/live` telemetry state in Firebase RTDB.
     Live(LiveArgs),
+    /// Scaffold starter `vd-cli.toml` and `cup-config.json` files.
+    Init(InitArgs),
+}
+
+/// Arguments for the `vd-cli init` subcommand.
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct InitArgs {
+    /// Target directory where starter configuration files will be written.
+    #[arg(long, default_value = ".")]
+    pub dir: PathBuf,
+    /// Cup season slug to place in the generated `cup-config.json`.
+    #[arg(long = "cup-id", default_value = "2027-season")]
+    pub cup_id: String,
+    /// Human-readable cup season title to place in the generated `cup-config.json`.
+    #[arg(long = "cup-title", default_value = "2027 Season Cup")]
+    pub cup_title: String,
+    /// Overwrite existing `vd-cli.toml` or `cup-config.json` files.
+    #[arg(long)]
+    pub force: bool,
 }
 
 /// Arguments for the `vd-cli run` subcommand.
@@ -255,6 +274,43 @@ pub enum CupCommand {
     },
     /// List cups and races currently stored under `/cups` in Firebase RTDB.
     List {
+        /// Optional Firebase RTDB base URL override.
+        #[arg(long = "firebase-url")]
+        firebase_url: Option<String>,
+        /// Optional override path for the stored Firebase Auth credential JSON file.
+        #[arg(long = "auth-file")]
+        auth_file: Option<PathBuf>,
+        /// Optional TOML configuration file path (`vd-cli.toml`).
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// Delete a single race result at `/cups/<cupId>/races/<raceSlug>`.
+    DeleteRace {
+        /// Race slug to delete.
+        race_slug: String,
+        /// Cup slug containing the race (`/cups/<cupId>`).
+        #[arg(long = "cup-id")]
+        cup_id: String,
+        /// Skip interactive confirmation prompt.
+        #[arg(long)]
+        yes: bool,
+        /// Optional Firebase RTDB base URL override.
+        #[arg(long = "firebase-url")]
+        firebase_url: Option<String>,
+        /// Optional override path for the stored Firebase Auth credential JSON file.
+        #[arg(long = "auth-file")]
+        auth_file: Option<PathBuf>,
+        /// Optional TOML configuration file path (`vd-cli.toml`).
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// Delete an entire cup season record at `/cups/<cupId>`.
+    DeleteCup {
+        /// Cup slug to delete.
+        cup_id: String,
+        /// Skip interactive confirmation prompt.
+        #[arg(long)]
+        yes: bool,
         /// Optional Firebase RTDB base URL override.
         #[arg(long = "firebase-url")]
         firebase_url: Option<String>,

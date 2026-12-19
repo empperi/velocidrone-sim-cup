@@ -3,6 +3,7 @@ import { createMemoryHistory, createRouter } from 'vue-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App.vue';
 import { FakeRaceFeedAdapter } from '../src/adapters/fakeAdapter';
+import { FakeClock, unixMicros } from '../src/clock';
 import type { LiveActiveHeat } from '../src/generated/LiveActiveHeat';
 import type { LiveBracketState } from '../src/generated/LiveBracketState';
 import type { LiveEventMeta } from '../src/generated/LiveEventMeta';
@@ -113,8 +114,9 @@ describe('OverlayView', () => {
 
   it('displays centered countdown card with expected grid and swaps to green-flag tower at 0', async () => {
     const adapter = new FakeRaceFeedAdapter();
+    const clock = new FakeClock(unixMicros(DEMO_EVENT_META.updatedAt));
     const wrapper = mount(OverlayView, {
-      props: { adapter, search: '' },
+      props: { adapter, clock, search: '' },
     });
 
     adapter.emitConnectionChange(true);
@@ -146,8 +148,9 @@ describe('OverlayView', () => {
     vi.useFakeTimers();
     try {
       const adapter = new FakeRaceFeedAdapter();
+      const clock = new FakeClock(unixMicros(DEMO_EVENT_META.updatedAt));
       const wrapper = mount(OverlayView, {
-        props: { adapter, search: '' },
+        props: { adapter, clock, search: '' },
       });
 
       adapter.emitConnectionChange(true);
@@ -267,8 +270,9 @@ describe('OverlayView', () => {
 
   it('auto-swaps between centered Finals progression standings, TT Top-10, and demo stage presets', async () => {
     const adapter = new FakeRaceFeedAdapter();
+    const clock = new FakeClock(unixMicros(DEMO_EVENT_META.updatedAt + 1_000));
     const wrapper = mount(OverlayView, {
-      props: { adapter, search: '' },
+      props: { adapter, clock, search: '' },
     });
 
     adapter.emitConnectionChange(true);
@@ -349,8 +353,9 @@ describe('OverlayView', () => {
 
   it('auto-switches to event-results when all Finals complete with no active heat', async () => {
     const adapter = new FakeRaceFeedAdapter();
+    const clock = new FakeClock(unixMicros(DEMO_EVENT_META.updatedAt));
     const wrapper = mount(OverlayView, {
-      props: { adapter, search: '' },
+      props: { adapter, clock, search: '' },
     });
 
     adapter.emitConnectionChange(true);
@@ -420,8 +425,9 @@ describe('OverlayView', () => {
 
     try {
       const adapter = new FakeRaceFeedAdapter();
+      const clock = new FakeClock(unixMicros(DEMO_EVENT_META.updatedAt));
       const wrapper = mount(OverlayView, {
-        props: { adapter, search: '' },
+        props: { adapter, clock, search: '' },
       });
 
       adapter.emitConnectionChange(true);
@@ -493,8 +499,9 @@ describe('OverlayView', () => {
       }));
 
     const adapter = new FakeRaceFeedAdapter();
+    const clock = new FakeClock(unixMicros(DEMO_EVENT_META.updatedAt));
     const wrapper = mount(OverlayView, {
-      props: { adapter, search: '' },
+      props: { adapter, clock, search: '' },
     });
 
     adapter.emitConnectionChange(true);
@@ -525,6 +532,32 @@ describe('OverlayView', () => {
     expect(bracketCard.text()).toContain('A-Final');
     expect(bracketCard.text()).toContain('F-Final');
     expect(bracketCard.text()).not.toContain('G-Final');
+  });
+
+  it('never marks ?demo=1 overlay as stale even far past 180_000 ms', async () => {
+    vi.useFakeTimers();
+    try {
+      const clock = new FakeClock(unixMicros(DEMO_EVENT_META.updatedAt));
+      const wrapper = mount(OverlayView, {
+        props: {
+          search: '?demo=1',
+          clock,
+        },
+      });
+      await wrapper.vm.$nextTick();
+      expect(wrapper.find('[data-testid="overlay-position-tower"]').exists()).toBe(true);
+
+      clock.advanceMs(3_600_000);
+      vi.advanceTimersByTime(60_000);
+      await wrapper.vm.$nextTick();
+
+      expect(wrapper.find('[data-testid="overlay-stage"]').attributes('data-display-mode')).toBe(
+        'heat-tower',
+      );
+      expect(wrapper.find('[data-testid="overlay-position-tower"]').exists()).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

@@ -3,6 +3,7 @@ import { defineComponent, h, type Component } from 'vue';
 import { describe, expect, it, vi } from 'vitest';
 import { FakeRaceFeedAdapter } from '../src/adapters/fakeAdapter';
 import type { CupFeedAdapter, CupFeedCallbacks, LoadedCupDataset } from '../src/adapters/firebaseCupAdapter';
+import { FakeClock, unixMicros } from '../src/clock';
 import { provideCupData, type CreateCupDataStoreOptions } from '../src/composables/useCupData';
 import { computeCupStandings, type RaceArchiveEntry } from '../src/cup-aggregator/aggregate';
 import type { CupConfig } from '../src/generated/CupConfig';
@@ -350,9 +351,10 @@ describe('CupStandingsView & RaceDetailView', () => {
 describe('LiveRaceView', () => {
   it('renders live active heat updates and offline fallback via FakeRaceFeedAdapter', async () => {
     const adapter = new FakeRaceFeedAdapter();
+    const clock = new FakeClock(unixMicros(1_700_000_001_000_000));
     const wrapper = mount(LiveRaceView, {
       ...ROUTER_STUB,
-      props: { adapter },
+      props: { adapter, clock },
     });
 
     expect(wrapper.find('[data-testid="live-connecting"]').exists()).toBe(true);
@@ -419,9 +421,10 @@ describe('LiveRaceView', () => {
 
   it('normalizes pilot color swatches and triggers lap/finish visual effects', async () => {
     const adapter = new FakeRaceFeedAdapter();
+    const clock = new FakeClock(unixMicros(10_000));
     const wrapper = mount(LiveRaceView, {
       ...ROUTER_STUB,
-      props: { adapter },
+      props: { adapter, clock },
     });
 
     adapter.emitConnectionChange(true);
@@ -512,9 +515,10 @@ describe('LiveRaceView', () => {
 
   it('shows staging lineup, distinct Final card states, cutline, and collapsible TT during Finals', async () => {
     const adapter = new FakeRaceFeedAdapter();
+    const clock = new FakeClock(unixMicros(10_000));
     const wrapper = mount(LiveRaceView, {
       ...ROUTER_STUB,
-      props: { adapter },
+      props: { adapter, clock },
     });
 
     adapter.emitConnectionChange(true);
@@ -618,9 +622,10 @@ describe('LiveRaceView', () => {
     vi.useFakeTimers();
     try {
       const adapter = new FakeRaceFeedAdapter();
+      const clock = new FakeClock(unixMicros(10_000));
       const wrapper = mount(LiveRaceView, {
         ...ROUTER_STUB,
-        props: { adapter },
+        props: { adapter, clock },
       });
 
       adapter.emitConnectionChange(true);
@@ -743,9 +748,10 @@ describe('LiveRaceView', () => {
 
   it('switches to FinalRaceSummary with pending-commit badge once all Finals complete', async () => {
     const adapter = new FakeRaceFeedAdapter();
+    const clock = new FakeClock(unixMicros(20_000));
     const wrapper = mount(LiveRaceView, {
       ...ROUTER_STUB,
-      props: { adapter },
+      props: { adapter, clock },
     });
 
     adapter.emitConnectionChange(true);
@@ -862,6 +868,44 @@ describe('LiveRaceView', () => {
 
     expect(wrapper.find('[data-testid="live-offline"]').exists()).toBe(true);
   });
+
+  it('renders heartbeat timeout message without live dot when meta becomes stale', async () => {
+    vi.useFakeTimers();
+    try {
+      const baseMicros = unixMicros(1_700_000_000_000_000);
+      const clock = new FakeClock(baseMicros);
+      const adapter = new FakeRaceFeedAdapter();
+      const wrapper = mount(LiveRaceView, {
+        ...ROUTER_STUB,
+        props: { adapter, clock },
+      });
+
+      adapter.emitConnectionChange(true);
+      adapter.emitMeta({
+        eventId: '10-stale',
+        title: 'Stale Heartbeat Cup',
+        trackName: 'Arena',
+        phase: 'finalsRunning',
+        active: true,
+        updatedAt: baseMicros,
+      });
+      await wrapper.vm.$nextTick();
+      expect(wrapper.find('.live-dot').exists()).toBe(true);
+
+      clock.advanceMs(180_001);
+      vi.advanceTimersByTime(15_000);
+      await wrapper.vm.$nextTick();
+
+      const offline = wrapper.find('[data-testid="live-offline"]');
+      expect(offline.exists()).toBe(true);
+      expect(offline.text()).toContain(
+        'Broadcast heartbeat timed out — waiting for Race Director to reconnect.',
+      );
+      expect(wrapper.find('.live-dot').exists()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 const MOBILE_MOUNT_OPTS = {
@@ -890,7 +934,8 @@ function expectRowCells(
 describe('Mobile responsive markup hooks', () => {
   it('exposes responsive card classes and data-labels on ActiveHeatTable', async () => {
     const adapter = new FakeRaceFeedAdapter();
-    const wrapper = mount(LiveRaceView, { ...MOBILE_MOUNT_OPTS, props: { adapter } });
+    const clock = new FakeClock(unixMicros(10_000));
+    const wrapper = mount(LiveRaceView, { ...MOBILE_MOUNT_OPTS, props: { adapter, clock } });
     adapter.emitConnectionChange(true);
     adapter.emitMeta({
       eventId: '08-mobile',
@@ -960,7 +1005,8 @@ describe('Mobile responsive markup hooks', () => {
 
   it('exposes responsive card classes and data-labels on FinalRaceSummary tables', async () => {
     const adapter = new FakeRaceFeedAdapter();
-    const wrapper = mount(LiveRaceView, { ...MOBILE_MOUNT_OPTS, props: { adapter } });
+    const clock = new FakeClock(unixMicros(10_000));
+    const wrapper = mount(LiveRaceView, { ...MOBILE_MOUNT_OPTS, props: { adapter, clock } });
     adapter.emitConnectionChange(true);
     adapter.emitMeta({
       eventId: '09-mobile-summary',

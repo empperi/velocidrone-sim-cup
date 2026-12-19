@@ -2,7 +2,7 @@
 import { computed } from 'vue';
 import { useDefaultRtdbUrl } from '../adapters/firebaseHostingConfig';
 import type { RaceFeedAdapter } from '../adapters/types';
-import { formatRaceTimeMs } from '../clock';
+import { formatRaceTimeMs, type Clock } from '../clock';
 import ActiveHeatTable from '../components/ActiveHeatTable.vue';
 import FinalRaceSummary from '../components/FinalRaceSummary.vue';
 import FinalsBracketGrid from '../components/FinalsBracketGrid.vue';
@@ -32,6 +32,8 @@ const PHASE_STEPS = [
 
 const props = defineProps<{
   readonly adapter?: RaceFeedAdapter | undefined;
+  readonly clock?: Clock | undefined;
+  readonly staleAfterMs?: number | undefined;
 }>();
 
 const resolvedAdapter =
@@ -42,7 +44,10 @@ const resolvedAdapter =
     useDefaultRtdbUrl(),
   );
 
-const { status, meta, bracket, activeHeat } = useLiveRaceFeed(resolvedAdapter);
+const { status, isStale, meta, bracket, activeHeat } = useLiveRaceFeed(resolvedAdapter, {
+  clock: props.clock,
+  staleAfterMs: props.staleAfterMs,
+});
 
 const phase = computed<EventPhase | null>(() => meta.value?.phase ?? activeHeat.value?.phase ?? null);
 const currentStep = computed(() => eventPhaseStepIndex(phase.value));
@@ -115,7 +120,11 @@ function stepClass(step: number): string {
         Event Offline — View Latest Cup Standings
       </h1>
       <p class="muted">
-        No live race broadcast is currently active. Check the archived season standings below.
+        {{
+          isStale
+            ? 'Broadcast heartbeat timed out — waiting for Race Director to reconnect.'
+            : 'No live race broadcast is currently active. Check the archived season standings below.'
+        }}
       </p>
       <RouterLink to="/" class="cta-button">View Latest Cup Standings</RouterLink>
     </section>

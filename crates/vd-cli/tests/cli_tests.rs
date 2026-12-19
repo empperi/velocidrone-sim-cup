@@ -7,7 +7,8 @@ use std::time::Duration;
 use clap::{CommandFactory, Parser};
 use tempfile::tempdir;
 use vd_cli::{
-    CLI_VERSION, Cli, Commands, InspectArgs, default_capture_path, format_notification, run_inspect,
+    CLI_VERSION, Cli, Commands, InitArgs, InspectArgs, default_capture_path, format_notification,
+    parse_cli_config_toml, parse_cup_config_json, run_init_command, run_inspect,
 };
 use vd_protocol::{CaptureEvent, CaptureNotification, CaptureSummary, CaptureWriter};
 use vd_types::time::{ElapsedMicros, FakeClock, UnixMicros};
@@ -221,5 +222,126 @@ async fn run_inspect_writes_dump_report_markdown() -> anyhow::Result<()> {
     assert!(markdown.contains("heat 1 start"));
     assert!(markdown.contains("## JSON Message Shapes"));
     assert!(markdown.contains("racestatus"));
+    Ok(())
+}
+
+#[test]
+fn clap_parses_init_defaults_and_overrides() {
+    let defaults = Cli::try_parse_from(["vd-cli", "init"]).expect("init defaults");
+    let Commands::Init(default_args) = defaults.command else {
+        panic!("expected Init command");
+    };
+    assert_eq!(
+        default_args,
+        InitArgs {
+            dir: PathBuf::from("."),
+            cup_id: "2027-season".to_owned(),
+            cup_title: "2027 Season Cup".to_owned(),
+            force: false,
+        }
+    );
+
+    let custom = Cli::try_parse_from([
+        "vd-cli",
+        "init",
+        "--dir",
+        "configs/next",
+        "--cup-id",
+        "2028-open",
+        "--cup-title",
+        "2028 Open Series",
+        "--force",
+    ])
+    .expect("init overrides");
+    let Commands::Init(custom_args) = custom.command else {
+        panic!("expected Init command");
+    };
+    assert_eq!(
+        custom_args,
+        InitArgs {
+            dir: PathBuf::from("configs/next"),
+            cup_id: "2028-open".to_owned(),
+            cup_title: "2028 Open Series".to_owned(),
+            force: true,
+        }
+    );
+}
+
+fn assert_starter_cup_config(raw: &str) -> anyhow::Result<()> {
+    assert!(!raw.contains('\r'));
+    assert!(raw.ends_with('\n'));
+    let parsed_cup = parse_cup_config_json(raw)?;
+    assert_eq!(parsed_cup.cup_id, "2027-open");
+    assert_eq!(parsed_cup.title, "2027 Open Cup");
+    assert_eq!(
+        parsed_cup.points_by_overall_rank,
+        vec![25, 20, 16, 13, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]
+    );
+    assert_eq!(
+        (
+            parsed_cup.participation_points,
+            parsed_cup.drop_worst_n_races,
+            parsed_cup.time_trial_first_bonus,
+        ),
+        (2, 1, 1)
+    );
+    Ok(())
+}
+
+#[test]
+fn run_init_creates_parseable_lf_configs() -> anyhow::Result<()> {
+    let dir = tempdir()?;
+    let target = dir.path().join("nested-init");
+    let args = InitArgs {
+        dir: target.clone(),
+        cup_id: "2027-open".to_owned(),
+        cup_title: "2027 Open Cup".to_owned(),
+        force: false,
+    };
+    run_init_command(&args)?;
+
+    let toml_raw = fs::read_to_string(target.join("vd-cli.toml"))?;
+    let cup_raw = fs::read_to_string(target.join("cup-config.json"))?;
+    assert!(!toml_raw.contains('\r'));
+    assert_eq!(parse_cli_config_toml(&toml_raw)?.event.event_id, "round-01");
+    assert_starter_cup_config(&cup_raw)
+}
+
+#[test]
+fn run_init_handles_force_overwrite_and_rejects_invalid_slug() -> anyhow::Result<()> {
+    let dir = tempdir()?;
+    let target = dir.path().join("init-dir");
+    let args = InitArgs {
+        dir: target.clone(),
+        cup_id: "2027-open".to_owned(),
+        cup_title: "2027 Open Cup".to_owned(),
+        force: false,
+    };
+    run_init_command(&args)?;
+    let overwrite_err = run_init_command(&args).expect_err("must refuse overwrite without --force");
+    assert!(overwrite_err.to_string().contains("--force"));
+
+    let toml_path = target.join("vd-cli.toml");
+    let cup_path = target.join("cup-config.json");
+    fs::write(&toml_path, "sentinel\n")?;
+    run_init_command(&InitArgs {
+        cup_id: "2028-open".to_owned(),
+        cup_title: "2028 Open Cup".to_owned(),
+        force: true,
+        ..args
+    })?;
+    let overwritten_cup = parse_cup_config_json(&fs::read_to_string(&cup_path)?)?;
+    assert_eq!(overwritten_cup.cup_id, "2028-open");
+    assert!(parse_cli_config_toml(&fs::read_to_string(&toml_path)?).is_ok());
+
+    let bad_target = dir.path().join("should-not-exist");
+    let bad_err = run_init_command(&InitArgs {
+        dir: bad_target.clone(),
+        cup_id: "bad/slug".to_owned(),
+        cup_title: "Invalid".to_owned(),
+        force: false,
+    });
+    assert!(bad_err.is_err());
+    assert!(!bad_target.exists());
     Ok(())
 }

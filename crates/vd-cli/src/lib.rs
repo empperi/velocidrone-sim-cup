@@ -5,6 +5,7 @@ pub mod cli;
 pub mod commands;
 pub mod config;
 pub mod cup_commands;
+pub mod init_commands;
 pub mod live_commands;
 pub mod session;
 pub mod tui;
@@ -14,7 +15,7 @@ pub use auth_commands::{
     run_auth_command, run_auth_login_with, run_auth_logout_with, run_auth_status_with,
 };
 pub use cli::{
-    AuthArgs, AuthCommand, CLI_VERSION, CaptureArgs, Cli, Commands, CupArgs, CupCommand,
+    AuthArgs, AuthCommand, CLI_VERSION, CaptureArgs, Cli, Commands, CupArgs, CupCommand, InitArgs,
     InspectArgs, LiveArgs, LiveCommand, ReplayArgs, ResumeArgs, RunArgs, default_capture_path,
     format_notification,
 };
@@ -33,9 +34,13 @@ pub use config::{
 };
 pub use cup_commands::{
     SeedSummary, derive_race_slug, discover_seed_cup_dirs, discover_seed_race_files,
-    format_cups_list, parse_cup_config_json, parse_event_result_json,
-    resolve_cup_firebase_settings, run_cup_command, run_cup_list, run_cup_publish_race,
+    format_cups_list, is_delete_cup_confirmed, is_delete_race_confirmed, parse_cup_config_json,
+    parse_event_result_json, resolve_cup_firebase_settings, run_cup_command,
+    run_cup_delete_cup_with, run_cup_delete_race_with, run_cup_list, run_cup_publish_race,
     run_cup_seed, run_cup_upsert_config,
+};
+pub use init_commands::{
+    render_starter_cli_toml, render_starter_cup_config_json, run_init_command,
 };
 pub use live_commands::{run_live_clear, run_live_clear_with, run_live_command};
 pub use session::{

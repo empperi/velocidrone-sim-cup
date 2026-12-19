@@ -28,6 +28,7 @@ use crate::config::{
     select_effective_firebase_url,
 };
 use crate::cup_commands::run_cup_command;
+use crate::init_commands::run_init_command;
 use crate::live_commands::run_live_command;
 use crate::session::{
     SessionChannels, SessionSnapshot, run_live_session, run_replay_session, run_resume_session,
@@ -63,6 +64,7 @@ pub async fn run_command(command: Commands) -> anyhow::Result<()> {
             init_console_tracing();
             run_live_command(args).await
         }
+        Commands::Init(args) => run_init_command(&args),
     }
 }
 

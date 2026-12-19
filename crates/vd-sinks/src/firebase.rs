@@ -508,6 +508,19 @@ impl FirebaseRtdbPublisher {
             .await
     }
 
+    /// Deletes a single race result at `/cups/<cupId>/races/<raceSlug>.json`.
+    pub async fn delete_cup_race(&self, cup_id: &str, race_slug: &str) -> Result<(), SinkError> {
+        let url = build_cup_race_url(&self.config.database_url, cup_id, race_slug)?;
+        self.send_unit_request(|| self.client.delete(&url)).await
+    }
+
+    /// Deletes an entire cup season record at `/cups/<cupId>.json`.
+    pub async fn delete_cup(&self, cup_id: &str) -> Result<(), SinkError> {
+        validate_rtdb_slug(cup_id)?;
+        let url = build_rtdb_path_url(&self.config.database_url, &format!("/cups/{cup_id}.json"))?;
+        self.send_unit_request(|| self.client.delete(&url)).await
+    }
+
     /// Fetches `/cups.json`, returning an empty map when RTDB stores `null`.
     pub async fn fetch_cups_snapshot(&self) -> Result<BTreeMap<String, RtdbCupRecord>, SinkError> {
         let url = build_cups_root_url(&self.config.database_url)?;

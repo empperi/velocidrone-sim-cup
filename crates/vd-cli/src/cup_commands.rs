@@ -1,6 +1,7 @@
 //! Pure helpers and async command handlers for `vd-cli cup` management operations.
 
 use std::collections::BTreeMap;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -182,6 +183,18 @@ fn extract_cup_target(command: &CupCommand) -> CupTargetArgs<'_> {
             firebase_url,
             auth_file,
             config,
+        }
+        | CupCommand::DeleteRace {
+            firebase_url,
+            auth_file,
+            config,
+            ..
+        }
+        | CupCommand::DeleteCup {
+            firebase_url,
+            auth_file,
+            config,
+            ..
         } => CupTargetArgs {
             firebase_url: firebase_url.as_deref(),
             auth_file: auth_file.as_deref(),
@@ -203,7 +216,74 @@ pub async fn run_cup_command(args: CupArgs) -> anyhow::Result<()> {
         } => handle_publish_race(file, cup_id, race_slug.as_deref(), target).await,
         CupCommand::Seed { cups_dir, .. } => handle_seed(cups_dir, target).await,
         CupCommand::List { .. } => handle_list(target).await,
+        CupCommand::DeleteRace {
+            race_slug,
+            cup_id,
+            yes,
+            ..
+        } => handle_delete_race(cup_id, race_slug, *yes, target).await,
+        CupCommand::DeleteCup { cup_id, yes, .. } => handle_delete_cup(cup_id, *yes, target).await,
     }
+}
+
+async fn handle_delete_race(
+    cup_id: &str,
+    race_slug: &str,
+    yes: bool,
+    target: CupTargetArgs<'_>,
+) -> anyhow::Result<()> {
+    validate_rtdb_slug(cup_id)?;
+    validate_rtdb_slug(race_slug)?;
+    let publisher = build_cup_publisher(target).await?;
+    let prompt = format!(
+        "WARNING: This will permanently delete /cups/{cup_id}/races/{race_slug} from Firebase RTDB.\n\
+         Type 'yes' to confirm: "
+    );
+    let deleted = run_cup_delete_race_with(
+        cup_id,
+        race_slug,
+        yes,
+        || prompt_confirmation(&prompt),
+        &publisher,
+    )
+    .await?;
+    if deleted {
+        println!("Deleted race `{race_slug}` from cup `{cup_id}`");
+    } else {
+        println!("Aborted: race `{race_slug}` in cup `{cup_id}` was not deleted.");
+    }
+    Ok(())
+}
+
+async fn handle_delete_cup(
+    cup_id: &str,
+    yes: bool,
+    target: CupTargetArgs<'_>,
+) -> anyhow::Result<()> {
+    validate_rtdb_slug(cup_id)?;
+    let publisher = build_cup_publisher(target).await?;
+    let prompt = format!(
+        "WARNING: This will permanently delete /cups/{cup_id} and ALL of its races from Firebase RTDB.\n\
+         Type the cup ID `{cup_id}` to confirm: "
+    );
+    let deleted =
+        run_cup_delete_cup_with(cup_id, yes, || prompt_confirmation(&prompt), &publisher).await?;
+    if deleted {
+        println!("Deleted cup `{cup_id}`");
+    } else {
+        println!("Aborted: cup `{cup_id}` was not deleted.");
+    }
+    Ok(())
+}
+
+fn prompt_confirmation(message: &str) -> anyhow::Result<String> {
+    print!("{message}");
+    io::stdout().flush().context("failed to flush stdout")?;
+    let mut line = String::new();
+    io::stdin()
+        .read_line(&mut line)
+        .context("failed to read confirmation from stdin")?;
+    Ok(line)
 }
 
 async fn handle_upsert_config(file: &Path, target: CupTargetArgs<'_>) -> anyhow::Result<()> {
@@ -327,4 +407,56 @@ async fn seed_single_cup_dir(
 pub async fn run_cup_list(publisher: &FirebaseRtdbPublisher) -> anyhow::Result<String> {
     let cups = publisher.fetch_cups_snapshot().await?;
     Ok(format_cups_list(&cups))
+}
+
+/// Returns `true` when trimmed ASCII-lowercased confirmation input equals `"yes"`.
+pub fn is_delete_race_confirmed(input: &str) -> bool {
+    input.trim().eq_ignore_ascii_case("yes")
+}
+
+/// Returns `true` when trimmed confirmation input matches `expected_cup_id` exactly.
+pub fn is_delete_cup_confirmed(input: &str, expected_cup_id: &str) -> bool {
+    input.trim() == expected_cup_id
+}
+
+/// Deletes `/cups/<cupId>/races/<raceSlug>.json` after `--yes` or an accepted confirmation prompt.
+/// Returns `Ok(true)` when deleted and `Ok(false)` when aborted without issuing an HTTP request.
+pub async fn run_cup_delete_race_with<F>(
+    cup_id: &str,
+    race_slug: &str,
+    yes: bool,
+    confirm_prompt: F,
+    publisher: &FirebaseRtdbPublisher,
+) -> anyhow::Result<bool>
+where
+    F: FnOnce() -> anyhow::Result<String>,
+{
+    validate_rtdb_slug(cup_id)?;
+    validate_rtdb_slug(race_slug)?;
+    let confirmed = yes || is_delete_race_confirmed(&confirm_prompt()?);
+    if !confirmed {
+        return Ok(false);
+    }
+    publisher.delete_cup_race(cup_id, race_slug).await?;
+    Ok(true)
+}
+
+/// Deletes `/cups/<cupId>.json` after `--yes` or an accepted cup-ID confirmation prompt.
+/// Returns `Ok(true)` when deleted and `Ok(false)` when aborted without issuing an HTTP request.
+pub async fn run_cup_delete_cup_with<F>(
+    cup_id: &str,
+    yes: bool,
+    confirm_prompt: F,
+    publisher: &FirebaseRtdbPublisher,
+) -> anyhow::Result<bool>
+where
+    F: FnOnce() -> anyhow::Result<String>,
+{
+    validate_rtdb_slug(cup_id)?;
+    let confirmed = yes || is_delete_cup_confirmed(&confirm_prompt()?, cup_id);
+    if !confirmed {
+        return Ok(false);
+    }
+    publisher.delete_cup(cup_id).await?;
+    Ok(true)
 }

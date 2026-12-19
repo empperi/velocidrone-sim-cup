@@ -177,6 +177,44 @@ async fn handle_mock_put_cup_race(
     (StatusCode::OK, "null".to_owned())
 }
 
+async fn handle_mock_delete_cup_race(
+    State(state): State<MockRtdbState>,
+    Path((cup_id, race_file)): Path<(String, String)>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> (StatusCode, String) {
+    if let Some((status, msg)) = state.fail_status.lock().await.clone() {
+        return (status, msg);
+    }
+    state.patches.lock().await.push(RecordedPatch {
+        method: "DELETE".to_owned(),
+        path: format!("/cups/{cup_id}/races/{race_file}"),
+        ns: query.get("ns").cloned(),
+        auth: extract_auth(&headers, &query),
+        body: Value::Null,
+    });
+    (StatusCode::OK, "null".to_owned())
+}
+
+async fn handle_mock_delete_cup(
+    State(state): State<MockRtdbState>,
+    Path(cup_file): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> (StatusCode, String) {
+    if let Some((status, msg)) = state.fail_status.lock().await.clone() {
+        return (status, msg);
+    }
+    state.patches.lock().await.push(RecordedPatch {
+        method: "DELETE".to_owned(),
+        path: format!("/cups/{cup_file}"),
+        ns: query.get("ns").cloned(),
+        auth: extract_auth(&headers, &query),
+        body: Value::Null,
+    });
+    (StatusCode::OK, "null".to_owned())
+}
+
 async fn handle_mock_get_cups(
     State(state): State<MockRtdbState>,
     headers: HeaderMap,
@@ -219,10 +257,11 @@ async fn spawn_mock_rtdb(
             patch(handle_mock_patch).delete(handle_mock_delete),
         )
         .route("/cups.json", get(handle_mock_get_cups))
+        .route("/cups/{cup_file}", delete(handle_mock_delete_cup))
         .route("/cups/{cup_id}/{file}", put(handle_mock_put_cup_config))
         .route(
             "/cups/{cup_id}/races/{race_file}",
-            put(handle_mock_put_cup_race),
+            put(handle_mock_put_cup_race).delete(handle_mock_delete_cup_race),
         )
         .with_state(state.clone());
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
@@ -1011,6 +1050,48 @@ async fn handle_mock_token_refresh() -> axum::Json<Value> {
     }))
 }
 
+async fn handle_mock_delete_cup_race_require_fresh_token(
+    State(state): State<MockRtdbState>,
+    Path((cup_id, race_file)): Path<(String, String)>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> (StatusCode, String) {
+    let auth = extract_auth(&headers, &query);
+    state.patches.lock().await.push(RecordedPatch {
+        method: "DELETE".to_owned(),
+        path: format!("/cups/{cup_id}/races/{race_file}"),
+        ns: query.get("ns").cloned(),
+        auth: auth.clone(),
+        body: Value::Null,
+    });
+    if auth.as_deref() == Some("fresh-id-after-401") {
+        (StatusCode::OK, "null".to_owned())
+    } else {
+        (StatusCode::UNAUTHORIZED, "token expired".to_owned())
+    }
+}
+
+async fn handle_mock_delete_cup_require_fresh_token(
+    State(state): State<MockRtdbState>,
+    Path(cup_file): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> (StatusCode, String) {
+    let auth = extract_auth(&headers, &query);
+    state.patches.lock().await.push(RecordedPatch {
+        method: "DELETE".to_owned(),
+        path: format!("/cups/{cup_file}"),
+        ns: query.get("ns").cloned(),
+        auth: auth.clone(),
+        body: Value::Null,
+    });
+    if auth.as_deref() == Some("fresh-id-after-401") {
+        (StatusCode::OK, "null".to_owned())
+    } else {
+        (StatusCode::UNAUTHORIZED, "token expired".to_owned())
+    }
+}
+
 async fn spawn_rtdb_with_token_refresh() -> Result<
     (
         SocketAddr,
@@ -1023,6 +1104,14 @@ async fn spawn_rtdb_with_token_refresh() -> Result<
     let rtdb_state = MockRtdbState::default();
     let app = Router::new()
         .route("/live/{file}", patch(handle_mock_patch_require_fresh_token))
+        .route(
+            "/cups/{cup_file}",
+            delete(handle_mock_delete_cup_require_fresh_token),
+        )
+        .route(
+            "/cups/{cup_id}/races/{race_file}",
+            delete(handle_mock_delete_cup_race_require_fresh_token),
+        )
         .route("/v1/token", axum::routing::post(handle_mock_token_refresh))
         .with_state(rtdb_state.clone());
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
@@ -1070,6 +1159,103 @@ async fn publisher_with_refresh_token_retries_once_on_401_after_forced_refresh()
     assert_eq!(recorded.len(), 2);
     assert_eq!(recorded[0].auth.as_deref(), Some("stale-id-token"));
     assert_eq!(recorded[1].auth.as_deref(), Some("fresh-id-after-401"));
+
+    shutdown_tx.send(true).unwrap();
+    handle.await.unwrap();
+}
+
+#[tokio::test]
+async fn delete_cup_and_delete_cup_race_send_delete_with_ns_and_auth() {
+    let (bound, mock_state, shutdown_tx, handle) = spawn_mock_rtdb(None).await.unwrap();
+    let config = FirebaseRtdbConfig::with_auth_source(
+        format!("http://{bound}?ns=demo"),
+        FirebaseAuthSource::StaticToken("director-token".to_owned()),
+    )
+    .unwrap();
+    let publisher = FirebaseRtdbPublisher::new(config).unwrap();
+
+    publisher
+        .delete_cup_race("2026-demo", "01-opener")
+        .await
+        .unwrap();
+    publisher.delete_cup("2026-demo").await.unwrap();
+
+    let recorded = mock_state.patches.lock().await.clone();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0].method, "DELETE");
+    assert_eq!(recorded[0].path, "/cups/2026-demo/races/01-opener.json");
+    assert_eq!(recorded[0].ns.as_deref(), Some("demo"));
+    assert_eq!(recorded[0].auth.as_deref(), Some("director-token"));
+    assert_eq!(recorded[1].method, "DELETE");
+    assert_eq!(recorded[1].path, "/cups/2026-demo.json");
+    assert_eq!(recorded[1].ns.as_deref(), Some("demo"));
+    assert_eq!(recorded[1].auth.as_deref(), Some("director-token"));
+
+    shutdown_tx.send(true).unwrap();
+    handle.await.unwrap();
+}
+
+#[tokio::test]
+async fn delete_cup_methods_reject_invalid_slugs_before_http() {
+    let (bound, mock_state, shutdown_tx, handle) = spawn_mock_rtdb(None).await.unwrap();
+    let config = FirebaseRtdbConfig::new(format!("http://{bound}?ns=demo"), None).unwrap();
+    let publisher = FirebaseRtdbPublisher::new(config).unwrap();
+
+    assert!(matches!(
+        publisher.delete_cup_race("bad/cup", "01-opener").await,
+        Err(SinkError::InvalidConfig(_))
+    ));
+    assert!(matches!(
+        publisher.delete_cup_race("2026-demo", "bad slug").await,
+        Err(SinkError::InvalidConfig(_))
+    ));
+    assert!(matches!(
+        publisher.delete_cup("../cups").await,
+        Err(SinkError::InvalidConfig(_))
+    ));
+    assert_eq!(mock_state.patches.lock().await.len(), 0);
+
+    shutdown_tx.send(true).unwrap();
+    handle.await.unwrap();
+}
+
+#[tokio::test]
+async fn delete_cup_and_delete_cup_race_retry_once_on_401_after_forced_refresh() {
+    let (bound, rtdb_state, shutdown_tx, handle) = spawn_rtdb_with_token_refresh().await.unwrap();
+    let clock = Arc::new(FakeClock::new(UnixMicros::from_micros(1_000_000)));
+    let auth_source = FirebaseAuthSource::RefreshToken(FirebaseRefreshAuthConfig {
+        api_key: "test-api-key".to_owned(),
+        refresh_token: "initial-refresh".to_owned(),
+        email: Some("director@example.com".to_owned()),
+        cached_id_token: Some(CachedIdToken {
+            id_token: "stale-id-token".to_owned(),
+            expires_at: clock.now().saturating_add(Duration::from_secs(3600)),
+        }),
+        secure_token_base_url: format!("http://{bound}/v1"),
+        persist_path: None,
+        refresh_margin: DEFAULT_TOKEN_REFRESH_MARGIN,
+    });
+    let config =
+        FirebaseRtdbConfig::with_auth_source(format!("http://{bound}"), auth_source).unwrap();
+    let publisher = FirebaseRtdbPublisher::with_clock(config, clock).unwrap();
+
+    publisher
+        .delete_cup_race("2026-demo", "01-opener")
+        .await
+        .unwrap();
+    publisher.delete_cup("2026-demo").await.unwrap();
+
+    let recorded = rtdb_state.patches.lock().await.clone();
+    assert_eq!(recorded.len(), 3);
+    assert_eq!(recorded[0].method, "DELETE");
+    assert_eq!(recorded[0].path, "/cups/2026-demo/races/01-opener.json");
+    assert_eq!(recorded[0].auth.as_deref(), Some("stale-id-token"));
+    assert_eq!(recorded[1].method, "DELETE");
+    assert_eq!(recorded[1].path, "/cups/2026-demo/races/01-opener.json");
+    assert_eq!(recorded[1].auth.as_deref(), Some("fresh-id-after-401"));
+    assert_eq!(recorded[2].method, "DELETE");
+    assert_eq!(recorded[2].path, "/cups/2026-demo.json");
+    assert_eq!(recorded[2].auth.as_deref(), Some("fresh-id-after-401"));
 
     shutdown_tx.send(true).unwrap();
     handle.await.unwrap();

@@ -67,10 +67,19 @@ export type LiveEventMeta = {
 };
 ```
 
-**Empty / offline handling:**
+**Empty / offline handling & heartbeat staleness:**
 - `null` — No event has ever been streamed to this database yet. Treat as **offline / not live**.
 - `meta.active === false` — A previous session ended cleanly (offline or event finished). Treat as **not live**.
-- `meta.active === true` — A live `vd-cli` session is currently broadcasting. Show a live indicator linking to `https://simcup.fpvfinland.fi/live`.
+- **60-second heartbeat guarantee:** While a live `vd-cli` session is broadcasting, it refreshes `/live/meta` every **60 seconds** with a new `updatedAt` timestamp (even during quiet periods between heats).
+- **3-minute (`180_000 ms`) staleness check:** If `vd-cli` crashes or loses connectivity without marking `active: false`, `meta.active` may remain `true`. Always compare `updatedAt` (Unix microseconds) against current time before showing a live indicator:
+
+  ```ts
+  const LIVE_STALE_TIMEOUT_MS = 180_000;
+  const isLive =
+    meta?.active === true && Date.now() - meta.updatedAt / 1000 <= LIVE_STALE_TIMEOUT_MS;
+  ```
+
+- When `isLive` is `true`, show a live indicator linking to `https://simcup.fpvfinland.fi/live`.
 
 ### 3.2 `GET /cups.json`
 
@@ -336,7 +345,9 @@ export async function fetchLiveSimCupStatus(): Promise<{
     return { isLive: false, meta: null, liveUrl: "https://simcup.fpvfinland.fi/live" };
   }
   const meta = (await response.json()) as LiveMeta | null;
-  const isLive = meta !== null && meta.active === true;
+  const LIVE_STALE_TIMEOUT_MS = 180_000;
+  const isLive =
+    meta?.active === true && Date.now() - meta.updatedAt / 1000 <= LIVE_STALE_TIMEOUT_MS;
   return { isLive, meta, liveUrl: "https://simcup.fpvfinland.fi/live" };
 }
 ```
