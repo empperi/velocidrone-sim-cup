@@ -1,87 +1,65 @@
 import {
-  isRecord,
   parseLiveActiveHeat,
   parseLiveBracketState,
   parseLiveEventMeta,
 } from './parsers';
 import {
+  applyRtdbTreeEvent,
   normalizeLiveActiveHeat,
   normalizeLiveBracketState,
-  parseRtdbSseEvent,
 } from './rtdbNormalize';
+import {
+  subscribeRtdbSseStream,
+  type EventSourceLike,
+  type RtdbSseTransportOptions,
+} from './rtdbSseStream';
 import { buildRtdbEndpointUrl } from './rtdbUrl';
 import type { RaceFeedAdapter, RaceFeedCallbacks } from './types';
 
+export type { EventSourceLike };
+
 /**
- * Minimal browser EventSource surface required by {@link FirebaseRtdbAdapter}.
+ * Top-level `/live` subtrees dispatched by {@link FirebaseRtdbAdapter}.
  */
-export interface EventSourceLike {
-  addEventListener(type: string, listener: (event: Event) => void): void;
-  close(): void;
-}
+export type LiveSubtree = 'meta' | 'standings_and_bracket' | 'active_heat';
 
 /**
  * Configuration options for {@link FirebaseRtdbAdapter}.
  */
-export interface FirebaseRtdbAdapterOptions {
+export interface FirebaseRtdbAdapterOptions extends RtdbSseTransportOptions {
   readonly rtdbUrl: string;
-  readonly createEventSource?: (url: string) => EventSourceLike;
 }
 
-function dispatchRootActiveHeat(
-  data: Record<string, unknown>,
-  callbacks: RaceFeedCallbacks,
-  isPut: boolean,
-): void {
-  if (data.active_heat === null || (isPut && data.active_heat === undefined)) {
-    callbacks.onActiveHeat(null);
-    return;
-  }
-  const heat = parseLiveActiveHeat(normalizeLiveActiveHeat(data.active_heat));
-  if (heat !== null) {
-    callbacks.onActiveHeat(heat);
-  }
+const ALL_LIVE_SUBTREES: readonly LiveSubtree[] = [
+  'meta',
+  'standings_and_bracket',
+  'active_heat',
+];
+
+function rootSegmentOf(path: string): string | null {
+  const first = path.split('/').find((segment) => segment.length > 0);
+  return first ?? null;
 }
 
-function dispatchRootMeta(
-  data: Record<string, unknown>,
-  callbacks: RaceFeedCallbacks,
-  isPut: boolean,
-): void {
-  if (data.meta === null || (isPut && data.meta === undefined)) {
+/**
+ * Returns which top-level `/live` subtrees are affected by an RTDB SSE event path.
+ */
+export function affectedLiveSubtrees(path: string): readonly LiveSubtree[] {
+  const root = rootSegmentOf(path);
+  if (root === null) {
+    return ALL_LIVE_SUBTREES;
+  }
+  if (root === 'meta' || root === 'standings_and_bracket' || root === 'active_heat') {
+    return [root];
+  }
+  return [];
+}
+
+function dispatchMetaValue(data: unknown, callbacks: RaceFeedCallbacks): void {
+  if (data === null || data === undefined) {
     callbacks.onMeta(null);
     return;
   }
-  emitMetaIfValid(data.meta, callbacks);
-}
-
-function dispatchRootSnapshot(
-  data: unknown,
-  callbacks: RaceFeedCallbacks,
-  isPut: boolean,
-): void {
-  if (data === null) {
-    callbacks.onMeta(null);
-    callbacks.onActiveHeat(null);
-    return;
-  }
-  if (!isRecord(data)) {
-    return;
-  }
-  dispatchRootMeta(data, callbacks, isPut);
-  emitBracketIfValid(data.standings_and_bracket, callbacks);
-  dispatchRootActiveHeat(data, callbacks, isPut);
-}
-
-function dispatchMetaPath(data: unknown, callbacks: RaceFeedCallbacks): void {
-  if (data === null) {
-    callbacks.onMeta(null);
-    return;
-  }
-  emitMetaIfValid(data, callbacks);
-}
-
-function emitMetaIfValid(data: unknown, callbacks: RaceFeedCallbacks): void {
   const meta = parseLiveEventMeta(data);
   if (meta !== null) {
     callbacks.onMeta(meta);
@@ -95,36 +73,8 @@ function emitBracketIfValid(data: unknown, callbacks: RaceFeedCallbacks): void {
   }
 }
 
-function dispatchRtdbEvent(
-  path: string,
-  data: unknown,
-  callbacks: RaceFeedCallbacks,
-  isPut: boolean,
-): void {
-  if (path === '/') {
-    dispatchRootSnapshot(data, callbacks, isPut);
-    return;
-  }
-  if (path === '/meta') {
-    dispatchMetaPath(data, callbacks);
-    return;
-  }
-  if (path === '/standings_and_bracket') {
-    emitBracketIfValid(data, callbacks);
-    return;
-  }
-  dispatchActiveHeatPath(path, data, callbacks);
-}
-
-function dispatchActiveHeatPath(
-  path: string,
-  data: unknown,
-  callbacks: RaceFeedCallbacks,
-): void {
-  if (path !== '/active_heat') {
-    return;
-  }
-  if (data === null) {
+function dispatchActiveHeatValue(data: unknown, callbacks: RaceFeedCallbacks): void {
+  if (data === null || data === undefined) {
     callbacks.onActiveHeat(null);
     return;
   }
@@ -134,44 +84,63 @@ function dispatchActiveHeatPath(
   }
 }
 
+function emitSubtree(
+  subtree: LiveSubtree,
+  tree: Record<string, unknown>,
+  callbacks: RaceFeedCallbacks,
+): void {
+  switch (subtree) {
+    case 'meta':
+      dispatchMetaValue(tree.meta, callbacks);
+      return;
+    case 'standings_and_bracket':
+      emitBracketIfValid(tree.standings_and_bracket, callbacks);
+      return;
+    case 'active_heat':
+      dispatchActiveHeatValue(tree.active_heat, callbacks);
+      return;
+  }
+}
+
 /**
- * {@link RaceFeedAdapter} streaming `/live.json` from Firebase RTDB via native `EventSource` SSE.
+ * {@link RaceFeedAdapter} streaming `/live.json` from Firebase RTDB via resilient SSE.
  */
 export class FirebaseRtdbAdapter implements RaceFeedAdapter {
   private readonly streamUrl: string;
-  private readonly createEventSource: (url: string) => EventSourceLike;
+  private readonly transportOptions: RtdbSseTransportOptions;
 
   /**
    * Creates an RTDB Server-Sent Events adapter for `options.rtdbUrl`.
    */
   public constructor(options: FirebaseRtdbAdapterOptions) {
     this.streamUrl = buildRtdbEndpointUrl(options.rtdbUrl, '/live.json');
-    this.createEventSource = options.createEventSource ?? ((url) => new EventSource(url));
+    this.transportOptions = {
+      createEventSource: options.createEventSource,
+      clock: options.clock,
+      stallTimeoutMs: options.stallTimeoutMs,
+      baseRetryMs: options.baseRetryMs,
+      maxRetryMs: options.maxRetryMs,
+      windowTarget: options.windowTarget,
+      documentTarget: options.documentTarget,
+    };
   }
 
   /**
-   * Subscribes to RTDB `put` and `patch` SSE events on `/live.json`.
+   * Subscribes to RTDB `put` and `patch` SSE events on `/live.json`, merging incremental updates
+   * into an immutable local tree snapshot.
    */
   public subscribe(callbacks: RaceFeedCallbacks): () => void {
-    const source = this.createEventSource(this.streamUrl);
-    const handleStreamEvent = (isPut: boolean) => (event: Event): void => {
-      const parsed = parseRtdbSseEvent(event);
-      if (parsed !== null) {
-        dispatchRtdbEvent(parsed.path, parsed.data, callbacks, isPut);
-      }
-    };
-
-    source.addEventListener('open', () => {
-      callbacks.onConnectionChange(true);
+    let tree: Record<string, unknown> = {};
+    return subscribeRtdbSseStream({
+      ...this.transportOptions,
+      url: this.streamUrl,
+      onConnectionChange: (connected) => callbacks.onConnectionChange(connected),
+      onData: (path, data, isPut) => {
+        tree = applyRtdbTreeEvent(tree, path, data, isPut);
+        for (const subtree of affectedLiveSubtrees(path)) {
+          emitSubtree(subtree, tree, callbacks);
+        }
+      },
     });
-    source.addEventListener('error', () => {
-      callbacks.onConnectionChange(false);
-    });
-    source.addEventListener('put', handleStreamEvent(true));
-    source.addEventListener('patch', handleStreamEvent(false));
-
-    return (): void => {
-      source.close();
-    };
   }
 }

@@ -9,10 +9,11 @@ use clap::Parser;
 use tempfile::tempdir;
 use vd_cli::{
     AuthArgs, AuthCommand, AuthResolutionInputs, Cli, CliConfig, Commands, CupCommand,
-    EventSection, LiveArgs, LiveCommand, ReplayArgs, ResolvedReplayOptions, ResolvedResumeOptions,
-    ResolvedRunOptions, ResumeArgs, RunArgs, SinksSection, VelocidroneSection,
-    is_loopback_firebase_url, load_cli_config_file, merge_replay_config, merge_resume_config,
-    merge_run_config, parse_cli_config_toml, resolve_auth_file_path, resolve_firebase_auth_source,
+    DEFAULT_KEEPALIVE_MS, EventSection, LiveArgs, LiveCommand, ReplayArgs, ResolvedReplayOptions,
+    ResolvedResumeOptions, ResolvedRunOptions, ResumeArgs, RunArgs, SinksSection,
+    VelocidroneSection, is_loopback_firebase_url, load_cli_config_file, merge_replay_config,
+    merge_resume_config, merge_run_config, parse_cli_config_toml, render_starter_cli_toml,
+    resolve_auth_file_path, resolve_firebase_auth_source, resolve_keepalive_interval,
     resolve_replay_speed, select_effective_firebase_url, to_event_config,
 };
 use vd_protocol::ReplaySpeed;
@@ -39,6 +40,7 @@ fn parse_cli_config_toml_empty_uses_all_defaults() {
             url: None,
             port: 60003,
             retry_ms: 2000,
+            keepalive_ms: DEFAULT_KEEPALIVE_MS,
         },
         sinks: SinksSection {
             local_ws_addr: "127.0.0.1:9000".to_owned(),
@@ -168,6 +170,7 @@ fn merge_run_config_applies_cli_overrides_over_toml() {
         url: None,
         port: Some(60009),
         retry_ms: Some(1500),
+        keepalive_ms: Some(2500),
         capture_out: Some(PathBuf::from("captures/run.jsonl")),
         checkpoint: Some(PathBuf::from("cli_cp.json")),
         export: Some(PathBuf::from("out/result.json")),
@@ -188,6 +191,7 @@ fn merge_run_config_applies_cli_overrides_over_toml() {
         velocidrone_url: None,
         velocidrone_port: 60009,
         retry_interval: Duration::from_millis(1500),
+        keepalive_interval: Some(Duration::from_millis(2500)),
         capture_output: Some(PathBuf::from("captures/run.jsonl")),
         checkpoint_path: PathBuf::from("cli_cp.json"),
         export_path: Some(PathBuf::from("out/result.json")),
@@ -214,6 +218,7 @@ fn merge_run_config_url_override_and_invalid_local_ws_error() {
         url: Some("ws://192.168.1.99:60003/velocidrone".to_owned()),
         port: None,
         retry_ms: None,
+        keepalive_ms: None,
         capture_out: None,
         checkpoint: None,
         export: None,
@@ -290,6 +295,7 @@ fn merge_resume_config_applies_overrides() {
         url: Some("ws://10.1.2.3:60003".to_owned()),
         port: None,
         retry_ms: Some(3000),
+        keepalive_ms: Some(0),
         capture_out: Some(PathBuf::from("resumed.jsonl")),
         export: None,
         local_ws: Some("127.0.0.1:9020".to_owned()),
@@ -304,6 +310,7 @@ fn merge_resume_config_applies_overrides() {
         velocidrone_url: Some("ws://10.1.2.3:60003".to_owned()),
         velocidrone_port: 60003,
         retry_interval: Duration::from_millis(3000),
+        keepalive_interval: None,
         capture_output: Some(PathBuf::from("resumed.jsonl")),
         export_path: None,
         local_ws_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9020),
@@ -981,5 +988,57 @@ fn select_effective_firebase_url_covers_all_modes() {
     assert_eq!(
         select_effective_firebase_url(None, stored, false, false),
         None
+    );
+}
+
+#[test]
+fn keepalive_config_defaults_and_run_override() {
+    assert_eq!(DEFAULT_KEEPALIVE_MS, 5000);
+    assert_eq!(resolve_keepalive_interval(0), None);
+    assert_eq!(
+        resolve_keepalive_interval(5000),
+        Some(Duration::from_secs(5))
+    );
+
+    let toml_cfg = parse_cli_config_toml("[velocidrone]\nkeepalive_ms = 3000\n").expect("toml");
+    assert_eq!(toml_cfg.velocidrone.keepalive_ms, 3000);
+
+    let parsed_run = Cli::try_parse_from(["vd-cli", "run", "--keepalive-ms", "4000"])
+        .expect("run --keepalive-ms");
+    let Commands::Run(run_args) = parsed_run.command else {
+        panic!("expected Run command");
+    };
+    assert_eq!(run_args.keepalive_ms, Some(4000));
+    assert_eq!(
+        merge_run_config(toml_cfg, &run_args)
+            .expect("merge")
+            .keepalive_interval,
+        Some(Duration::from_millis(4000))
+    );
+}
+
+#[test]
+fn keepalive_capture_cli_and_starter_toml_defaults() {
+    let parsed_capture = Cli::try_parse_from(["vd-cli", "capture"]).expect("capture defaults");
+    let Commands::Capture(cap_args) = parsed_capture.command else {
+        panic!("expected Capture command");
+    };
+    assert_eq!(cap_args.keepalive_ms, DEFAULT_KEEPALIVE_MS);
+
+    let parsed_capture_off =
+        Cli::try_parse_from(["vd-cli", "capture", "--keepalive-ms", "0"]).expect("capture off");
+    let Commands::Capture(cap_off_args) = parsed_capture_off.command else {
+        panic!("expected Capture command");
+    };
+    assert_eq!(resolve_keepalive_interval(cap_off_args.keepalive_ms), None);
+
+    let starter_toml = render_starter_cli_toml();
+    assert!(starter_toml.contains("keepalive_ms = 5000"));
+    assert_eq!(
+        parse_cli_config_toml(&starter_toml)
+            .expect("starter toml parses")
+            .velocidrone
+            .keepalive_ms,
+        5000
     );
 }

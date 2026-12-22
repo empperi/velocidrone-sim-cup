@@ -107,6 +107,31 @@ async fn handle_mock_delete_live_root(
     (StatusCode::OK, "null".to_owned())
 }
 
+async fn handle_mock_get_cup_config(
+    State(state): State<MockRtdbState>,
+    Path((cup_id, file)): Path<(String, String)>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> (StatusCode, String) {
+    if let Some((status, msg)) = state.fail_status.lock().await.clone() {
+        return (status, msg);
+    }
+    state.patches.lock().await.push(RecordedPatch {
+        method: "GET".to_owned(),
+        path: format!("/cups/{cup_id}/{file}"),
+        ns: query.get("ns").cloned(),
+        auth: extract_auth(&headers, &query),
+        body: Value::Null,
+    });
+    let cups = state.cups_response.lock().await;
+    let value = cups
+        .get(&cup_id)
+        .and_then(|entry| entry.get("config"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    (StatusCode::OK, value.to_string())
+}
+
 async fn handle_mock_put_cup_config(
     State(state): State<MockRtdbState>,
     Path((cup_id, file)): Path<(String, String)>,
@@ -258,7 +283,10 @@ async fn spawn_mock_rtdb(
         )
         .route("/cups.json", get(handle_mock_get_cups))
         .route("/cups/{cup_file}", delete(handle_mock_delete_cup))
-        .route("/cups/{cup_id}/{file}", put(handle_mock_put_cup_config))
+        .route(
+            "/cups/{cup_id}/{file}",
+            get(handle_mock_get_cup_config).put(handle_mock_put_cup_config),
+        )
         .route(
             "/cups/{cup_id}/races/{race_file}",
             put(handle_mock_put_cup_race).delete(handle_mock_delete_cup_race),
@@ -1257,6 +1285,42 @@ async fn delete_cup_and_delete_cup_race_retry_once_on_401_after_forced_refresh()
     assert_eq!(recorded[2].method, "DELETE");
     assert_eq!(recorded[2].path, "/cups/2026-demo.json");
     assert_eq!(recorded[2].auth.as_deref(), Some("fresh-id-after-401"));
+
+    shutdown_tx.send(true).unwrap();
+    handle.await.unwrap();
+}
+
+#[tokio::test]
+async fn has_cup_config_checks_presence_and_validates_slug() {
+    let (bound, mock_state, shutdown_tx, handle) = spawn_mock_rtdb(None).await.unwrap();
+    let config = FirebaseRtdbConfig::with_auth_source(
+        format!("http://{bound}?ns=demo"),
+        FirebaseAuthSource::StaticToken("director-token".to_owned()),
+    )
+    .unwrap();
+    let publisher = FirebaseRtdbPublisher::new(config).unwrap();
+
+    assert!(matches!(
+        publisher.has_cup_config("bad slug!").await,
+        Err(SinkError::InvalidConfig(_))
+    ));
+    assert!(mock_state.patches.lock().await.is_empty());
+
+    assert!(!publisher.has_cup_config("2026-demo").await.unwrap());
+    publisher
+        .put_cup_config(&sample_cup_config("2026-demo"))
+        .await
+        .unwrap();
+    assert!(publisher.has_cup_config("2026-demo").await.unwrap());
+
+    let recorded = mock_state.patches.lock().await.clone();
+    assert_eq!(recorded.len(), 3);
+    assert_eq!(recorded[0].method, "GET");
+    assert_eq!(recorded[0].path, "/cups/2026-demo/config.json");
+    assert_eq!(recorded[0].ns.as_deref(), Some("demo"));
+    assert_eq!(recorded[0].auth.as_deref(), Some("director-token"));
+    assert_eq!(recorded[2].method, "GET");
+    assert_eq!(recorded[2].path, "/cups/2026-demo/config.json");
 
     shutdown_tx.send(true).unwrap();
     handle.await.unwrap();

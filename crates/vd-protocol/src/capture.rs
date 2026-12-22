@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use tokio::fs::File;
 use tokio::io::BufWriter;
 use tokio::net::TcpStream;
@@ -22,6 +22,22 @@ use crate::storage::CaptureWriter;
 const DEFAULT_PREVIEW_CHARS: usize = 120;
 const CLOSE_FRAME_TIMEOUT: Duration = Duration::from_millis(250);
 
+/// Default interval between outgoing Velocidrone keep-alive pings (`5s`).
+pub const DEFAULT_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(5);
+
+/// JSON text payload sent periodically to prevent Velocidrone's 80s idle-client reset.
+pub const VELOCIDRONE_PING_COMMAND: &str = r#"{"command":"ping"}"#;
+
+/// Normalizes an optional keep-alive interval, treating `Duration::ZERO` as disabled.
+pub fn effective_keepalive_interval(interval: Option<Duration>) -> Option<Duration> {
+    interval.filter(|duration| !duration.is_zero())
+}
+
+/// Returns the JSON text command payload sent for Velocidrone keep-alive pings.
+pub fn build_keepalive_message() -> String {
+    VELOCIDRONE_PING_COMMAND.to_owned()
+}
+
 type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 type WsNextItem = Option<Result<Message, tokio_tungstenite::tungstenite::Error>>;
 
@@ -34,6 +50,8 @@ pub struct CaptureConfig {
     pub output_path: PathBuf,
     /// Delay before attempting to reconnect after a connection error or drop.
     pub retry_interval: Duration,
+    /// Interval between outgoing keep-alive pings; `None` or `Duration::ZERO` disables them.
+    pub keepalive_interval: Option<Duration>,
     /// Optional initial annotation written immediately after `session_started`.
     pub initial_note: Option<String>,
     /// CLI version string recorded in `session_started`.
@@ -151,6 +169,7 @@ struct SessionState<C: Clock> {
     frame_tap: Option<mpsc::UnboundedSender<CaptureRecord>>,
     rate_config: RateMonitorConfig,
     rate_window: RateWindow,
+    keepalive_interval: Option<Duration>,
     total_frames: u64,
     total_markers: u64,
     connect_count: u64,
@@ -349,6 +368,7 @@ async fn init_session_state<C: Clock>(
         frame_tap,
         rate_config: config.rate_config,
         rate_window: RateWindow::default(),
+        keepalive_interval: effective_keepalive_interval(config.keepalive_interval),
         total_frames: 0,
         total_markers: 0,
         connect_count: 0,
@@ -543,11 +563,18 @@ async fn drive_active_socket<C: Clock>(
     marker_rx: &mut Option<mpsc::Receiver<String>>,
     shutdown_rx: &mut watch::Receiver<bool>,
 ) -> Result<SocketOutcome, ProtocolError> {
+    let mut keepalive = build_keepalive_interval(state.keepalive_interval);
     let mut outcome = None;
     while outcome.is_none() {
-        outcome = step_active_socket(ws_stream, state, marker_rx, shutdown_rx).await?;
+        outcome =
+            step_active_socket(ws_stream, state, marker_rx, shutdown_rx, &mut keepalive).await?;
     }
     Ok(outcome.unwrap_or(SocketOutcome::ShutdownRequested))
+}
+
+enum SocketEvent {
+    Incoming(WsNextItem),
+    KeepaliveTick,
 }
 
 async fn step_active_socket<C: Clock>(
@@ -555,17 +582,69 @@ async fn step_active_socket<C: Clock>(
     state: &mut SessionState<C>,
     marker_rx: &mut Option<mpsc::Receiver<String>>,
     shutdown_rx: &mut watch::Receiver<bool>,
+    keepalive: &mut Option<tokio::time::Interval>,
 ) -> Result<Option<SocketOutcome>, ProtocolError> {
     tokio::select! {
-        next_msg = ws_stream.next() => handle_ws_next(state, next_msg).await,
-        note = recv_marker_opt(marker_rx) => {
-            state.record_marker(note).await?;
-            Ok(None)
-        }
-        () = wait_for_shutdown(shutdown_rx) => {
-            close_politely(ws_stream).await;
-            Ok(Some(SocketOutcome::ShutdownRequested))
-        }
+        event = next_socket_event(ws_stream, keepalive) => handle_socket_event(ws_stream, state, event).await,
+        note = recv_marker_opt(marker_rx) => record_socket_marker(state, note).await,
+        () = wait_for_shutdown(shutdown_rx) => shutdown_socket(ws_stream).await,
+    }
+}
+
+async fn next_socket_event(
+    ws_stream: &mut WsStream,
+    keepalive: &mut Option<tokio::time::Interval>,
+) -> SocketEvent {
+    tokio::select! {
+        next_msg = ws_stream.next() => SocketEvent::Incoming(next_msg),
+        () = tick_keepalive_opt(keepalive) => SocketEvent::KeepaliveTick,
+    }
+}
+
+async fn handle_socket_event<C: Clock>(
+    ws_stream: &mut WsStream,
+    state: &mut SessionState<C>,
+    event: SocketEvent,
+) -> Result<Option<SocketOutcome>, ProtocolError> {
+    match event {
+        SocketEvent::Incoming(next_msg) => handle_ws_next(state, next_msg).await,
+        SocketEvent::KeepaliveTick => send_keepalive(ws_stream).await,
+    }
+}
+
+async fn record_socket_marker<C: Clock>(
+    state: &mut SessionState<C>,
+    note: String,
+) -> Result<Option<SocketOutcome>, ProtocolError> {
+    state.record_marker(note).await?;
+    Ok(None)
+}
+
+async fn shutdown_socket(ws_stream: &mut WsStream) -> Result<Option<SocketOutcome>, ProtocolError> {
+    close_politely(ws_stream).await;
+    Ok(Some(SocketOutcome::ShutdownRequested))
+}
+
+fn build_keepalive_interval(interval: Option<Duration>) -> Option<tokio::time::Interval> {
+    let period = effective_keepalive_interval(interval)?;
+    let mut timer = tokio::time::interval(period);
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    timer.reset();
+    Some(timer)
+}
+
+async fn tick_keepalive_opt(keepalive: &mut Option<tokio::time::Interval>) {
+    let Some(timer) = keepalive.as_mut() else {
+        return std::future::pending().await;
+    };
+    let _ = timer.tick().await;
+}
+
+async fn send_keepalive(ws_stream: &mut WsStream) -> Result<Option<SocketOutcome>, ProtocolError> {
+    let msg = Message::Text(build_keepalive_message().into());
+    match ws_stream.send(msg).await {
+        Ok(()) => Ok(None),
+        Err(err) => Ok(Some(SocketOutcome::PeerDisconnected(err.to_string()))),
     }
 }
 

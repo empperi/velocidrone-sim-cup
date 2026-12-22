@@ -5,15 +5,16 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::SinkExt;
+use futures_util::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use vd_protocol::{
     CaptureConfig, CaptureEvent, CaptureNotification, CaptureReadItem, CaptureReader,
-    CaptureRecord, RateMonitorConfig, run_capture_session, run_capture_session_with_tap,
-    truncate_preview,
+    CaptureRecord, DEFAULT_KEEPALIVE_INTERVAL, RateMonitorConfig, VELOCIDRONE_PING_COMMAND,
+    build_keepalive_message, effective_keepalive_interval, run_capture_session,
+    run_capture_session_with_tap, truncate_preview,
 };
 use vd_types::time::{Clock, ElapsedMicros, FakeClock, UnixMicros};
 
@@ -282,6 +283,7 @@ fn spawn_test_session(
         target_url: url::Url::parse(&format!("ws://{addr}"))?,
         output_path: output_path.to_path_buf(),
         retry_interval: Duration::from_millis(20),
+        keepalive_interval: None,
         initial_note: Some("initial note".to_owned()),
         cli_version: "0.1.0".to_owned(),
         rate_config: RateMonitorConfig::default(),
@@ -382,6 +384,7 @@ async fn capture_session_with_tap_forwards_records_matching_jsonl() {
         target_url: url::Url::parse(&format!("ws://{addr}")).unwrap(),
         output_path: output_path.clone(),
         retry_interval: Duration::from_millis(20),
+        keepalive_interval: None,
         initial_note: Some("initial note".to_owned()),
         cli_version: "0.1.0".to_owned(),
         rate_config: RateMonitorConfig::default(),
@@ -419,4 +422,170 @@ async fn capture_session_with_tap_forwards_records_matching_jsonl() {
     }
     let disk_records = read_all_records(&output_path).unwrap();
     assert_eq!(tapped, disk_records);
+}
+
+fn spawn_keepalive_session(
+    addr: std::net::SocketAddr,
+    output_path: &Path,
+    keepalive_interval: Option<Duration>,
+    clock: &Arc<FakeClock>,
+) -> Result<TestHarness, Box<dyn Error>> {
+    let (marker_tx, marker_rx) = mpsc::channel(16);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let (notify_tx, notify_rx) = mpsc::unbounded_channel();
+    let config = CaptureConfig {
+        target_url: url::Url::parse(&format!("ws://{addr}"))?,
+        output_path: output_path.to_path_buf(),
+        retry_interval: Duration::from_millis(20),
+        keepalive_interval,
+        initial_note: None,
+        cli_version: "0.1.0".to_owned(),
+        rate_config: RateMonitorConfig::default(),
+    };
+    let handle = tokio::spawn(run_capture_session(
+        config,
+        SharedClock(Arc::clone(clock)),
+        marker_rx,
+        shutdown_rx,
+        notify_tx,
+    ));
+    Ok(TestHarness {
+        handle,
+        marker_tx,
+        shutdown_tx,
+        notify_rx,
+    })
+}
+
+async fn recv_next_text_ping(
+    ws: &mut WebSocketStream<TcpStream>,
+) -> Result<String, Box<dyn Error>> {
+    let frame = tokio::time::timeout(Duration::from_secs(2), ws.next())
+        .await?
+        .ok_or("stream ended before keep-alive")??;
+    match frame {
+        Message::Text(text) => Ok(text.to_string()),
+        other => Err(format!("expected text keep-alive frame, got {other:?}").into()),
+    }
+}
+
+#[test]
+fn keepalive_helpers_normalize_zero_and_build_ping_command() {
+    assert_eq!(DEFAULT_KEEPALIVE_INTERVAL, Duration::from_secs(5));
+    assert_eq!(VELOCIDRONE_PING_COMMAND, r#"{"command":"ping"}"#);
+    assert_eq!(build_keepalive_message(), r#"{"command":"ping"}"#);
+    assert_eq!(effective_keepalive_interval(None), None);
+    assert_eq!(effective_keepalive_interval(Some(Duration::ZERO)), None);
+    assert_eq!(
+        effective_keepalive_interval(Some(Duration::from_secs(5))),
+        Some(Duration::from_secs(5))
+    );
+}
+
+#[tokio::test]
+async fn capture_session_sends_periodic_keepalive_without_recording_to_jsonl() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let output_path = temp.path().join("captures/keepalive.jsonl");
+    let clock = Arc::new(FakeClock::new(UnixMicros::from_micros(1_000_000)));
+    let mut h =
+        spawn_keepalive_session(addr, &output_path, Some(Duration::from_millis(30)), &clock)
+            .unwrap();
+
+    let mut ws = accept_ws(&listener, &clock, &mut h.notify_rx, "Connected #1")
+        .await
+        .unwrap();
+    let ping1 = recv_next_text_ping(&mut ws).await.unwrap();
+    let ping2 = recv_next_text_ping(&mut ws).await.unwrap();
+    assert_eq!(ping1, VELOCIDRONE_PING_COMMAND);
+    assert_eq!(ping2, VELOCIDRONE_PING_COMMAND);
+
+    h.shutdown_tx.send(true).unwrap();
+    let summary = tokio::time::timeout(Duration::from_secs(5), h.handle)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(summary.total_frames, 0);
+
+    let records = read_all_records(&output_path).unwrap();
+    assert!(records.iter().all(|r| !matches!(
+        r.event,
+        CaptureEvent::WsText { .. } | CaptureEvent::WsBinary { .. }
+    )));
+}
+
+#[tokio::test]
+async fn capture_session_disables_keepalive_for_none_and_zero() {
+    for setting in [None, Some(Duration::ZERO)] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let output_path = temp.path().join("captures/no_keepalive.jsonl");
+        let clock = Arc::new(FakeClock::new(UnixMicros::from_micros(1_000_000)));
+        let mut h = spawn_keepalive_session(addr, &output_path, setting, &clock).unwrap();
+
+        let mut ws = accept_ws(&listener, &clock, &mut h.notify_rx, "Connected #1")
+            .await
+            .unwrap();
+        let maybe_frame = tokio::time::timeout(Duration::from_millis(80), ws.next()).await;
+        assert!(
+            maybe_frame.is_err(),
+            "expected no frames when keep-alive is disabled ({setting:?}), got {maybe_frame:?}"
+        );
+
+        h.shutdown_tx.send(true).unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(5), h.handle)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn capture_session_recovers_keepalive_after_peer_disconnect_and_reconnect() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let output_path = temp.path().join("captures/keepalive_reconnect.jsonl");
+    let clock = Arc::new(FakeClock::new(UnixMicros::from_micros(1_000_000)));
+    let mut h =
+        spawn_keepalive_session(addr, &output_path, Some(Duration::from_millis(30)), &clock)
+            .unwrap();
+
+    let mut ws1 = accept_ws(&listener, &clock, &mut h.notify_rx, "Connected #1")
+        .await
+        .unwrap();
+    assert_eq!(
+        recv_next_text_ping(&mut ws1).await.unwrap(),
+        VELOCIDRONE_PING_COMMAND
+    );
+    drop(ws1);
+
+    recv_until(
+        &mut h.notify_rx,
+        |n| matches!(n, CaptureNotification::Disconnected { .. }),
+        "Disconnected #1",
+    )
+    .await
+    .unwrap();
+
+    let mut ws2 = accept_ws(&listener, &clock, &mut h.notify_rx, "Connected #2")
+        .await
+        .unwrap();
+    assert_eq!(
+        recv_next_text_ping(&mut ws2).await.unwrap(),
+        VELOCIDRONE_PING_COMMAND
+    );
+
+    h.shutdown_tx.send(true).unwrap();
+    let summary = tokio::time::timeout(Duration::from_secs(5), h.handle)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(summary.connect_count, 2);
+    assert_eq!(summary.disconnect_count, 1);
 }

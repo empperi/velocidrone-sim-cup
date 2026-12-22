@@ -29,6 +29,7 @@ tie_break_by_time_trial_rank = true
 # url = "ws://192.168.1.100:60003/velocidrone"
 port = 60003
 retry_ms = 2000
+keepalive_ms = 5000
 
 [sinks]
 local_ws_addr = "127.0.0.1:9000"

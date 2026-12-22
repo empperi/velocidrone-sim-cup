@@ -24,6 +24,8 @@ Status legend: `[ ]` Pending / New · `[~]` In Progress · `[x]` Completed
 - [x] **Track: vd_cli_github_releases_20261219** — Automated GitHub Releases for standalone `vd-cli` binaries (Windows `x86_64`, Linux `x86_64`, macOS `arm64` & `x86_64`) with embedded OBS overlay assets, overlay CSS isolation (`web/src/overlay/overlay.css`), strict path filtering, `build.rs` freshness guard, build-version stamping, and `SHA256SUMS.txt` (`./tracks/vd_cli_github_releases_20261219/`)
 - [x] **Track: race_night_ops_heartbeat_20261219** — Race-night operations & crash-proof live status: 60s `/live/meta` heartbeat in `vd-cli`, 3-minute staleness detection in web UI & integration contract, `vd-cli cup delete-race` / `delete-cup` cleanup commands, `vd-cli init` starter config scaffolding, and `v0.1.0` tag checklist (`./tracks/race_night_ops_heartbeat_20261219/`)
 - [x] **Track: lobby_edge_cases_overrides_20261219** — Race Director real-lobby edge cases: atomic manual Finals heat overrides (reorder / DQ / DNS) in `vd-core` & TUI `[E]` Heat Editor, Time Trials `[M]` pilot merge modal in TUI, and season-wide `CupConfig.pilotAliases` unification in web Cup Standings (`./tracks/lobby_edge_cases_overrides_20261219/`)
+- [x] **Track: ws_keepalive_20261222** — Velocidrone WebSocket 5s `{"command":"ping"}` keep-alive to prevent 80s server idle resets (`./tracks/ws_keepalive_20261222/`)
+- [x] **Track: web_sse_resilience_20261222** — Resilient Firebase RTDB SSE streaming (keep-alive watchdog, backoff reconnect, tab wake-up, `/live` tree merging, `'reconnecting'` UX) and `vd-cli` missing cup-config startup warning (`./tracks/web_sse_resilience_20261222/`)
 
 ---
 

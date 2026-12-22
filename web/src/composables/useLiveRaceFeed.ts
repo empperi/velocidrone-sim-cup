@@ -18,18 +18,25 @@ export const DEFAULT_LIVE_STALE_TIMEOUT_MS = 180_000;
 export const DEFAULT_STALE_CHECK_INTERVAL_MS = 15_000;
 
 /**
- * Optional clock and staleness thresholds for {@link useLiveRaceFeed}.
+ * Default grace period during which a transient disconnect stays `'reconnecting'`
+ * instead of flipping an active race view to `'offline'`.
+ */
+export const DEFAULT_RECONNECT_GRACE_MS = 15_000;
+
+/**
+ * Optional clock, staleness, and reconnect-grace thresholds for {@link useLiveRaceFeed}.
  */
 export interface UseLiveRaceFeedOptions {
   readonly clock?: Clock | undefined;
   readonly staleAfterMs?: number | undefined;
   readonly checkIntervalMs?: number | undefined;
+  readonly reconnectGraceMs?: number | undefined;
 }
 
 /**
  * High-level UI connection phase derived from transport state and event `active` flag.
  */
-export type LiveConnectionStatus = 'connecting' | 'live' | 'offline';
+export type LiveConnectionStatus = 'connecting' | 'live' | 'reconnecting' | 'offline';
 
 /**
  * Reactive state exposed by {@link useLiveRaceFeed}.
@@ -110,20 +117,57 @@ function isNewSessionMeta(prev: LiveEventMeta | null, next: LiveEventMeta): bool
   return next.eventId !== prev.eventId || (prev.phase !== 'lobbySetup' && next.phase === 'lobbySetup');
 }
 
-function deriveLiveStatus(
-  connected: boolean,
-  hasConnectedOnce: boolean,
+interface LiveStatusInput {
+  readonly connected: boolean;
+  readonly hasConnectedOnce: boolean;
+  readonly meta: LiveEventMeta | null;
+  readonly receivedEmptyMeta: boolean;
+  readonly isStale: boolean;
+  readonly disconnectedAt: UnixMicros | null;
+  readonly now: UnixMicros;
+  readonly reconnectGraceMs: number;
+}
+
+function isWithinReconnectGrace(
   meta: LiveEventMeta | null,
-  receivedEmptyMeta: boolean,
-  isStale: boolean,
-): LiveConnectionStatus {
-  if (!connected) {
-    return hasConnectedOnce ? 'offline' : 'connecting';
+  disconnectedAt: UnixMicros | null,
+  now: UnixMicros,
+  reconnectGraceMs: number,
+): boolean {
+  if (meta === null || !meta.active || disconnectedAt === null) {
+    return false;
   }
-  if (receivedEmptyMeta || isStale) {
+  if (!Number.isFinite(reconnectGraceMs)) {
+    return true;
+  }
+  return reconnectGraceMs > 0 && now - disconnectedAt <= reconnectGraceMs * 1000;
+}
+
+function deriveDisconnectedStatus(input: LiveStatusInput): LiveConnectionStatus {
+  if (!input.hasConnectedOnce) {
+    return 'connecting';
+  }
+  if (input.receivedEmptyMeta || input.isStale) {
     return 'offline';
   }
-  if (meta !== null && !meta.active) {
+  return isWithinReconnectGrace(
+    input.meta,
+    input.disconnectedAt,
+    input.now,
+    input.reconnectGraceMs,
+  )
+    ? 'reconnecting'
+    : 'offline';
+}
+
+function deriveLiveStatus(input: LiveStatusInput): LiveConnectionStatus {
+  if (!input.connected) {
+    return deriveDisconnectedStatus(input);
+  }
+  if (input.receivedEmptyMeta || input.isStale) {
+    return 'offline';
+  }
+  if (input.meta !== null && !input.meta.active) {
     return 'offline';
   }
   return 'live';
@@ -205,19 +249,83 @@ interface FeedStore {
   readonly connected: ShallowRef<boolean>;
   readonly hasConnectedOnce: ShallowRef<boolean>;
   readonly receivedEmptyMeta: ShallowRef<boolean>;
+  readonly disconnectedAt: ShallowRef<UnixMicros | null>;
   readonly meta: ShallowRef<LiveEventMeta | null>;
   readonly bracket: ShallowRef<LiveBracketState | null>;
   readonly activeHeat: ShallowRef<LiveActiveHeat | null>;
   readonly callbacks: RaceFeedCallbacks;
+  readonly stopGraceTimer: () => void;
 }
 
-function createFeedState(onMetaReceived: () => void): FeedStore {
+interface DisconnectTracker {
+  readonly disconnectedAt: ShallowRef<UnixMicros | null>;
+  readonly markConnected: () => void;
+  readonly markDisconnected: (hasConnectedOnce: boolean) => void;
+  readonly stop: () => void;
+}
+
+function createDisconnectTracker(
+  clock: Clock,
+  reconnectGraceMs: number,
+  onGraceCheck: () => void,
+): DisconnectTracker {
+  const disconnectedAt = shallowRef<UnixMicros | null>(null);
+  let graceTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearGraceTimer = (): void => {
+    if (graceTimer !== null) {
+      clearTimeout(graceTimer);
+      graceTimer = null;
+    }
+  };
+  const markConnected = (): void => {
+    clearGraceTimer();
+    disconnectedAt.value = null;
+  };
+  const markDisconnected = (hasConnectedOnce: boolean): void => {
+    if (!hasConnectedOnce || disconnectedAt.value !== null) {
+      return;
+    }
+    disconnectedAt.value = clock.now();
+    if (!Number.isFinite(reconnectGraceMs) || reconnectGraceMs <= 0) {
+      return;
+    }
+    graceTimer = setTimeout(() => {
+      graceTimer = null;
+      onGraceCheck();
+    }, reconnectGraceMs + 1);
+  };
+  return { disconnectedAt, markConnected, markDisconnected, stop: clearGraceTimer };
+}
+
+function createFeedCallbacks(
+  commit: (next: FeedSnapshot) => void,
+  readSnapshot: () => FeedSnapshot,
+  onConnection: (isConnected: boolean) => void,
+  onClockSample: () => void,
+): RaceFeedCallbacks {
+  return {
+    onMeta: (nextMeta) => {
+      onClockSample();
+      commit(transitionMeta(readSnapshot(), nextMeta));
+    },
+    onBracket: (nextBracket) => commit(transitionBracket(readSnapshot(), nextBracket)),
+    onActiveHeat: (nextHeat) => commit(transitionActiveHeat(readSnapshot(), nextHeat)),
+    onConnectionChange: onConnection,
+  };
+}
+
+function createFeedState(
+  clock: Clock,
+  reconnectGraceMs: number,
+  onClockSample: () => void,
+): FeedStore {
   const hasConnectedOnce = shallowRef(false);
   const connected = shallowRef(false);
   const receivedEmptyMeta = shallowRef(false);
   const meta = shallowRef<LiveEventMeta | null>(null);
   const bracket = shallowRef<LiveBracketState | null>(null);
   const activeHeat = shallowRef<LiveActiveHeat | null>(null);
+  const tracker = createDisconnectTracker(clock, reconnectGraceMs, onClockSample);
   let snapshot = emptyFeedSnapshot();
   const commit = (next: FeedSnapshot): void => {
     snapshot = next;
@@ -226,35 +334,45 @@ function createFeedState(onMetaReceived: () => void): FeedStore {
     activeHeat.value = next.activeHeat;
     receivedEmptyMeta.value = next.receivedEmptyMeta;
   };
-  const callbacks: RaceFeedCallbacks = {
-    onMeta: (nextMeta) => {
-      onMetaReceived();
-      commit(transitionMeta(snapshot, nextMeta));
-    },
-    onBracket: (nextBracket) => commit(transitionBracket(snapshot, nextBracket)),
-    onActiveHeat: (nextHeat) => commit(transitionActiveHeat(snapshot, nextHeat)),
-    onConnectionChange(isConnected: boolean): void {
-      connected.value = isConnected;
-      if (isConnected) {
-        hasConnectedOnce.value = true;
-        commit({ ...snapshot, receivedEmptyMeta: false, watermarks: emptyWatermarks() });
-      }
-    },
+  const onConnection = (isConnected: boolean): void => {
+    connected.value = isConnected;
+    if (isConnected) {
+      tracker.markConnected();
+      hasConnectedOnce.value = true;
+      onClockSample();
+      commit({ ...snapshot, receivedEmptyMeta: false, watermarks: emptyWatermarks() });
+      return;
+    }
+    tracker.markDisconnected(hasConnectedOnce.value);
+    onClockSample();
   };
-  return { connected, hasConnectedOnce, receivedEmptyMeta, meta, bracket, activeHeat, callbacks };
+  const callbacks = createFeedCallbacks(commit, () => snapshot, onConnection, onClockSample);
+  return {
+    connected,
+    hasConnectedOnce,
+    receivedEmptyMeta,
+    disconnectedAt: tracker.disconnectedAt,
+    meta,
+    bracket,
+    activeHeat,
+    callbacks,
+    stopGraceTimer: tracker.stop,
+  };
 }
 
 interface ResolvedFeedOptions {
   readonly clock: Clock;
   readonly staleAfterMs: number;
   readonly checkIntervalMs: number;
+  readonly reconnectGraceMs: number;
 }
 
-function resolveFeedOptions(options?: UseLiveRaceFeedOptions): ResolvedFeedOptions {
+function resolveFeedOptions(options: UseLiveRaceFeedOptions = {}): ResolvedFeedOptions {
   return {
-    clock: options?.clock ?? new SystemClock(),
-    staleAfterMs: options?.staleAfterMs ?? DEFAULT_LIVE_STALE_TIMEOUT_MS,
-    checkIntervalMs: options?.checkIntervalMs ?? DEFAULT_STALE_CHECK_INTERVAL_MS,
+    clock: options.clock ?? new SystemClock(),
+    staleAfterMs: options.staleAfterMs ?? DEFAULT_LIVE_STALE_TIMEOUT_MS,
+    checkIntervalMs: options.checkIntervalMs ?? DEFAULT_STALE_CHECK_INTERVAL_MS,
+    reconnectGraceMs: options.reconnectGraceMs ?? DEFAULT_RECONNECT_GRACE_MS,
   };
 }
 
@@ -277,30 +395,40 @@ export function useLiveRaceFeed(
   adapter: RaceFeedAdapter,
   options?: UseLiveRaceFeedOptions,
 ): LiveRaceFeedState {
-  const { clock, staleAfterMs, checkIntervalMs } = resolveFeedOptions(options);
+  const { clock, staleAfterMs, checkIntervalMs, reconnectGraceMs } = resolveFeedOptions(options);
   const nowMicros = shallowRef<UnixMicros>(clock.now());
   const sampleNow = (): void => {
     nowMicros.value = clock.now();
   };
-  const { connected, hasConnectedOnce, receivedEmptyMeta, meta, bracket, activeHeat, callbacks } =
-    createFeedState(sampleNow);
-  const isStale = computed<boolean>(() => isMetaStale(meta.value, nowMicros.value, staleAfterMs));
+  const store = createFeedState(clock, reconnectGraceMs, sampleNow);
+  const isStale = computed<boolean>(() => isMetaStale(store.meta.value, nowMicros.value, staleAfterMs));
   const status = computed<LiveConnectionStatus>(() =>
-    deriveLiveStatus(
-      connected.value,
-      hasConnectedOnce.value,
-      meta.value,
-      receivedEmptyMeta.value,
-      isStale.value,
-    ),
+    deriveLiveStatus({
+      connected: store.connected.value,
+      hasConnectedOnce: store.hasConnectedOnce.value,
+      meta: store.meta.value,
+      receivedEmptyMeta: store.receivedEmptyMeta.value,
+      isStale: isStale.value,
+      disconnectedAt: store.disconnectedAt.value,
+      now: nowMicros.value,
+      reconnectGraceMs,
+    }),
   );
-  const unsubscribe = adapter.subscribe(callbacks);
+  const unsubscribe = adapter.subscribe(store.callbacks);
   const stopTimer = startStaleCheckTimer(staleAfterMs, checkIntervalMs, sampleNow);
 
   onScopeDispose(() => {
     stopTimer();
+    store.stopGraceTimer();
     unsubscribe();
   });
 
-  return { status, isStale, connected, meta, bracket, activeHeat };
+  return {
+    status,
+    isStale,
+    connected: store.connected,
+    meta: store.meta,
+    bracket: store.bracket,
+    activeHeat: store.activeHeat,
+  };
 }

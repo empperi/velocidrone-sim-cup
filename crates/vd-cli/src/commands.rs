@@ -25,7 +25,7 @@ use crate::cli::{
 use crate::config::{
     load_firebase_auth_source, load_or_default_cli_config, merge_replay_config,
     merge_resume_config, merge_run_config, resolve_firebase_url_from_auth_store,
-    select_effective_firebase_url,
+    resolve_keepalive_interval, select_effective_firebase_url,
 };
 use crate::cup_commands::run_cup_command;
 use crate::init_commands::run_init_command;
@@ -230,6 +230,7 @@ pub async fn run_capture(args: CaptureArgs) -> anyhow::Result<()> {
         target_url,
         output_path,
         retry_interval: Duration::from_millis(args.retry_ms),
+        keepalive_interval: resolve_keepalive_interval(args.keepalive_ms),
         initial_note: args.note,
         cli_version: env!("CARGO_PKG_VERSION").to_owned(),
         rate_config: RateMonitorConfig::default(),

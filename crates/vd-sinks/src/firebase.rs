@@ -496,6 +496,13 @@ impl FirebaseRtdbPublisher {
             .await
     }
 
+    /// Returns `true` when a non-`null` cup configuration exists at `/cups/<cupId>/config.json`.
+    pub async fn has_cup_config(&self, cup_id: &str) -> Result<bool, SinkError> {
+        let url = build_cup_config_url(&self.config.database_url, cup_id)?;
+        let raw: serde_json::Value = self.send_json_request(|| self.client.get(&url)).await?;
+        Ok(!raw.is_null())
+    }
+
     /// Uploads or replaces a finalized race result at `/cups/<cupId>/races/<raceSlug>.json`.
     pub async fn put_cup_race(
         &self,

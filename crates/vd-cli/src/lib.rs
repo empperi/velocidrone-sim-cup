@@ -23,14 +23,15 @@ pub use commands::{
     run_capture, run_command, run_from_env, run_inspect, run_live, run_replay, run_resume,
 };
 pub use config::{
-    AuthResolutionInputs, CliConfig, EventSection, FIREBASE_API_KEY_ENV, FIREBASE_AUTH_FILE_ENV,
-    FIREBASE_REFRESH_TOKEN_ENV, ResolvedReplayOptions, ResolvedResumeOptions, ResolvedRunOptions,
-    SinksSection, VelocidroneSection, default_auth_store_path, default_export_path,
-    is_loopback_firebase_url, load_cli_config_file, load_firebase_auth_source,
-    load_or_default_cli_config, merge_replay_config, merge_resume_config, merge_run_config,
-    parse_cli_config_toml, read_firebase_auth_env, resolve_auth_file_path,
-    resolve_firebase_auth_source, resolve_firebase_url_from_auth_store, resolve_replay_speed,
-    select_effective_firebase_url, to_event_config,
+    AuthResolutionInputs, CliConfig, DEFAULT_KEEPALIVE_MS, EventSection, FIREBASE_API_KEY_ENV,
+    FIREBASE_AUTH_FILE_ENV, FIREBASE_REFRESH_TOKEN_ENV, ResolvedReplayOptions,
+    ResolvedResumeOptions, ResolvedRunOptions, SinksSection, VelocidroneSection,
+    default_auth_store_path, default_export_path, is_loopback_firebase_url, load_cli_config_file,
+    load_firebase_auth_source, load_or_default_cli_config, merge_replay_config,
+    merge_resume_config, merge_run_config, parse_cli_config_toml, read_firebase_auth_env,
+    resolve_auth_file_path, resolve_firebase_auth_source, resolve_firebase_url_from_auth_store,
+    resolve_keepalive_interval, resolve_replay_speed, select_effective_firebase_url,
+    to_event_config,
 };
 pub use cup_commands::{
     SeedSummary, derive_race_slug, discover_seed_cup_dirs, discover_seed_race_files,

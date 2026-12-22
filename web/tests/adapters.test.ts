@@ -1,11 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FakeRaceFeedAdapter } from '../src/adapters/fakeAdapter';
 import {
+  affectedLiveSubtrees,
+  FirebaseRtdbAdapter,
+  type EventSourceLike,
+} from '../src/adapters/firebaseRtdbAdapter';
+import {
+  applyRtdbTreeEvent,
   FirebaseCupAdapter,
   StaticCupAdapter,
   type LoadedCupDataset,
 } from '../src/adapters/firebaseCupAdapter';
-import { FirebaseRtdbAdapter, type EventSourceLike } from '../src/adapters/firebaseRtdbAdapter';
 import { LocalWebSocketAdapter, type WebSocketLike } from '../src/adapters/localWsAdapter';
 import {
   normalizeCupConfig,
@@ -15,7 +20,17 @@ import {
   parseLiveBracketState,
   parseLiveFeedMessage,
 } from '../src/adapters/parsers';
+import {
+  computeSseReconnectDelayMs,
+  DEFAULT_SSE_BASE_RETRY_MS,
+  DEFAULT_SSE_MAX_RETRY_MS,
+  DEFAULT_SSE_STALL_TIMEOUT_MS,
+  subscribeRtdbSseStream,
+  type OnlineEventTargetLike,
+  type VisibilityEventTargetLike,
+} from '../src/adapters/rtdbSseStream';
 import { buildRtdbEndpointUrl } from '../src/adapters/rtdbUrl';
+import { FakeClock, unixMicros } from '../src/clock';
 import { selectLiveAdapter } from '../src/composables/useLiveRaceFeed';
 import type { CupConfig } from '../src/generated/CupConfig';
 import type { EventResult } from '../src/generated/EventResult';
@@ -31,10 +46,51 @@ class FakeEventTarget {
     this.listeners.set(type, [...existing, listener]);
   }
 
+  public removeEventListener(type: string, listener: (event: Event) => void): void {
+    const existing = this.listeners.get(type) ?? [];
+    this.listeners.set(
+      type,
+      existing.filter((handler) => handler !== listener),
+    );
+  }
+
+  public listenerCount(type: string): number {
+    return (this.listeners.get(type) ?? []).length;
+  }
+
   public emit(type: string, event: Event): void {
     const handlers = this.listeners.get(type) ?? [];
     handlers.forEach((handler) => handler(event));
   }
+}
+
+class FakeWakeTarget implements OnlineEventTargetLike {
+  private readonly listeners = new Map<string, Array<() => void>>();
+
+  public addEventListener(type: string, listener: () => void): void {
+    const existing = this.listeners.get(type) ?? [];
+    this.listeners.set(type, [...existing, listener]);
+  }
+
+  public removeEventListener(type: string, listener: () => void): void {
+    const existing = this.listeners.get(type) ?? [];
+    this.listeners.set(
+      type,
+      existing.filter((handler) => handler !== listener),
+    );
+  }
+
+  public listenerCount(type: string): number {
+    return (this.listeners.get(type) ?? []).length;
+  }
+
+  public trigger(type: string): void {
+    (this.listeners.get(type) ?? []).forEach((handler) => handler());
+  }
+}
+
+class FakeDocumentTarget extends FakeWakeTarget implements VisibilityEventTargetLike {
+  public visibilityState = 'visible';
 }
 
 class FakeWebSocket extends FakeEventTarget implements WebSocketLike {
@@ -59,6 +115,7 @@ class FakeWebSocket extends FakeEventTarget implements WebSocketLike {
 
 class FakeEventSource extends FakeEventTarget implements EventSourceLike {
   public closed = false;
+  public readyState?: number | undefined;
 
   public close(): void {
     this.closed = true;
@@ -1054,5 +1111,502 @@ describe('FirebaseCupAdapter & StaticCupAdapter', () => {
 
     expect(connections).toEqual([true]);
     expect(emissions).toEqual([[staticDataset]]);
+  });
+
+  it('re-exports applyRtdbTreeEvent and reconnects /cups.json stream on stall', () => {
+    vi.useFakeTimers();
+    try {
+      const merged = applyRtdbTreeEvent({ a: { x: 1, y: 2 } }, '/a', { y: 3 }, false);
+      expect(merged).toEqual({ a: { x: 1, y: 3 } });
+
+      const created: FakeEventSource[] = [];
+      const clock = new FakeClock(unixMicros(1_000_000));
+      const adapter = new FirebaseCupAdapter({
+        rtdbUrl: 'https://demo.firebaseio.com',
+        clock,
+        stallTimeoutMs: 45_000,
+        baseRetryMs: 1_000,
+        windowTarget: null,
+        documentTarget: null,
+        createEventSource: () => {
+          const source = new FakeEventSource();
+          created.push(source);
+          return source;
+        },
+      });
+      const connections: boolean[] = [];
+      const unsubscribe = adapter.subscribe({
+        onDatasets: () => undefined,
+        onConnectionChange: (connected) => connections.push(connected),
+      });
+
+      requireDefined(created[0]).emit('open', new Event('open'));
+      clock.advanceMs(45_000);
+      vi.advanceTimersByTime(45_000);
+      expect(requireDefined(created[0]).closed).toBe(true);
+      expect(connections).toEqual([true, false]);
+
+      vi.advanceTimersByTime(1_000);
+      expect(created).toHaveLength(2);
+      requireDefined(created[1]).emit('open', new Event('open'));
+      expect(connections).toEqual([true, false, true]);
+
+      unsubscribe();
+      expect(requireDefined(created[1]).closed).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('rtdbSseStream resilience', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('computes capped exponential reconnect delays (1s -> 2s -> 4s -> 8s -> 15s)', () => {
+    expect(DEFAULT_SSE_STALL_TIMEOUT_MS).toBe(45_000);
+    expect(DEFAULT_SSE_BASE_RETRY_MS).toBe(1_000);
+    expect(DEFAULT_SSE_MAX_RETRY_MS).toBe(15_000);
+
+    expect(computeSseReconnectDelayMs(0)).toBe(1_000);
+    expect(computeSseReconnectDelayMs(1)).toBe(2_000);
+    expect(computeSseReconnectDelayMs(2)).toBe(4_000);
+    expect(computeSseReconnectDelayMs(3)).toBe(8_000);
+    expect(computeSseReconnectDelayMs(4)).toBe(15_000);
+    expect(computeSseReconnectDelayMs(10)).toBe(15_000);
+    expect(computeSseReconnectDelayMs(-3)).toBe(1_000);
+    expect(computeSseReconnectDelayMs(Number.NaN)).toBe(1_000);
+    expect(computeSseReconnectDelayMs(2, 500, 1_200)).toBe(1_200);
+  });
+
+  it('resets stall watchdog on keep-alive and reconnects when stalled', () => {
+    vi.useFakeTimers();
+    const created: FakeEventSource[] = [];
+    const clock = new FakeClock(unixMicros(1_000_000));
+    const connections: boolean[] = [];
+
+    const unsubscribe = subscribeRtdbSseStream({
+      url: 'https://demo.firebaseio.com/live.json',
+      clock,
+      windowTarget: null,
+      documentTarget: null,
+      createEventSource: () => {
+        const source = new FakeEventSource();
+        created.push(source);
+        return source;
+      },
+      onData: () => undefined,
+      onConnectionChange: (connected) => connections.push(connected),
+    });
+
+    const first = requireDefined(created[0]);
+    first.emit('open', new Event('open'));
+
+    clock.advanceMs(30_000);
+    vi.advanceTimersByTime(30_000);
+    first.emit('keep-alive', new MessageEvent('keep-alive', { data: 'null' }));
+
+    clock.advanceMs(30_000);
+    vi.advanceTimersByTime(30_000);
+    expect(first.closed).toBe(false);
+    expect(created).toHaveLength(1);
+
+    clock.advanceMs(15_000);
+    vi.advanceTimersByTime(15_000);
+    expect(first.closed).toBe(true);
+    expect(connections).toEqual([true, false]);
+
+    vi.advanceTimersByTime(1_000);
+    expect(created).toHaveLength(2);
+    unsubscribe();
+  });
+
+  it('reconnects with capped backoff on error, cancel, and auth_revoked and resets on open', () => {
+    vi.useFakeTimers();
+    const created: FakeEventSource[] = [];
+    const clock = new FakeClock(unixMicros(1_000_000));
+    const connections: boolean[] = [];
+
+    const unsubscribe = subscribeRtdbSseStream({
+      url: 'https://demo.firebaseio.com/live.json',
+      clock,
+      windowTarget: null,
+      documentTarget: null,
+      createEventSource: () => {
+        const source = new FakeEventSource();
+        created.push(source);
+        return source;
+      },
+      onData: () => undefined,
+      onConnectionChange: (connected) => connections.push(connected),
+    });
+
+    requireDefined(created[0]).emit('error', new Event('error'));
+    vi.advanceTimersByTime(999);
+    expect(created).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(created).toHaveLength(2);
+
+    requireDefined(created[1]).emit('cancel', new Event('cancel'));
+    vi.advanceTimersByTime(1_999);
+    expect(created).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    expect(created).toHaveLength(3);
+
+    requireDefined(created[2]).emit('auth_revoked', new Event('auth_revoked'));
+    vi.advanceTimersByTime(3_999);
+    expect(created).toHaveLength(3);
+    vi.advanceTimersByTime(1);
+    expect(created).toHaveLength(4);
+
+    // Opening resets attempt back to 0 so the next error retries after 1s.
+    requireDefined(created[3]).emit('open', new Event('open'));
+    requireDefined(created[3]).emit('error', new Event('error'));
+    vi.advanceTimersByTime(999);
+    expect(created).toHaveLength(4);
+    vi.advanceTimersByTime(1);
+    expect(created).toHaveLength(5);
+
+    expect(connections).toEqual([false, false, false, true, false]);
+    unsubscribe();
+  });
+
+  it('ignores late events emitted by stale closed EventSource instances', () => {
+    vi.useFakeTimers();
+    const created: FakeEventSource[] = [];
+    const clock = new FakeClock(unixMicros(1_000_000));
+    const payloads: Array<{ readonly path: string; readonly data: unknown }> = [];
+    const connections: boolean[] = [];
+
+    const unsubscribe = subscribeRtdbSseStream({
+      url: 'https://demo.firebaseio.com/live.json',
+      clock,
+      windowTarget: null,
+      documentTarget: null,
+      createEventSource: () => {
+        const source = new FakeEventSource();
+        created.push(source);
+        return source;
+      },
+      onData: (path, data) => payloads.push({ path, data }),
+      onConnectionChange: (connected) => connections.push(connected),
+    });
+
+    const stale = requireDefined(created[0]);
+    stale.emit('error', new Event('error'));
+    vi.advanceTimersByTime(1_000);
+
+    const active = requireDefined(created[1]);
+    active.emit('open', new Event('open'));
+
+    // Late events from stale instance must be ignored completely.
+    stale.emit('open', new Event('open'));
+    stale.emit('put', new MessageEvent('put', { data: JSON.stringify({ path: '/stale', data: 1 }) }));
+    stale.emit('error', new Event('error'));
+
+    expect(active.closed).toBe(false);
+    expect(created).toHaveLength(2);
+    expect(payloads).toEqual([]);
+    expect(connections).toEqual([false, true]);
+
+    unsubscribe();
+  });
+
+  it('reconnects immediately on online and visible-after-stall wake-up and cleans up idempotently', () => {
+    vi.useFakeTimers();
+    const created: FakeEventSource[] = [];
+    const clock = new FakeClock(unixMicros(1_000_000));
+    const win = new FakeWakeTarget();
+    const doc = new FakeDocumentTarget();
+    const connections: boolean[] = [];
+
+    const unsubscribe = subscribeRtdbSseStream({
+      url: 'https://demo.firebaseio.com/live.json',
+      clock,
+      stallTimeoutMs: 45_000,
+      windowTarget: win,
+      documentTarget: doc,
+      createEventSource: () => {
+        const source = new FakeEventSource();
+        created.push(source);
+        return source;
+      },
+      onData: () => undefined,
+      onConnectionChange: (connected) => connections.push(connected),
+    });
+
+    expect(win.listenerCount('online')).toBe(1);
+    expect(doc.listenerCount('visibilitychange')).toBe(1);
+
+    requireDefined(created[0]).emit('open', new Event('open'));
+    expect(connections).toEqual([true]);
+
+    // Healthy visible tab switch should not force reconnect.
+    doc.visibilityState = 'hidden';
+    doc.trigger('visibilitychange');
+    clock.advanceMs(5_000);
+    doc.visibilityState = 'visible';
+    doc.trigger('visibilitychange');
+    expect(created).toHaveLength(1);
+    expect(connections).toEqual([true]);
+
+    // Returning to visible after a stall gap emits disconnect and reconnects immediately.
+    clock.advanceMs(46_000);
+    doc.trigger('visibilitychange');
+    expect(requireDefined(created[0]).closed).toBe(true);
+    expect(created).toHaveLength(2);
+    expect(connections).toEqual([true, false]);
+
+    requireDefined(created[1]).emit('open', new Event('open'));
+    expect(connections).toEqual([true, false, true]);
+
+    // Returning to visible when EventSource is CLOSED (readyState === 2) forces immediate reconnect.
+    requireDefined(created[1]).readyState = 2;
+    doc.trigger('visibilitychange');
+    expect(requireDefined(created[1]).closed).toBe(true);
+    expect(created).toHaveLength(3);
+    expect(connections).toEqual([true, false, true, false]);
+
+    // Going online cancels pending backoff retry and connects immediately without duplicate false.
+    requireDefined(created[2]).emit('error', new Event('error'));
+    win.trigger('online');
+    expect(created).toHaveLength(4);
+    expect(connections).toEqual([true, false, true, false, false]);
+
+    unsubscribe();
+    unsubscribe();
+    expect(requireDefined(created[3]).closed).toBe(true);
+    expect(win.listenerCount('online')).toBe(0);
+    expect(doc.listenerCount('visibilitychange')).toBe(0);
+
+    win.trigger('online');
+    doc.trigger('visibilitychange');
+    vi.advanceTimersByTime(60_000);
+    expect(created).toHaveLength(4);
+  });
+
+  it('does not treat visibilitychange as stalled when stallTimeoutMs is 0 or negative', () => {
+    vi.useFakeTimers();
+    const created: FakeEventSource[] = [];
+    const clock = new FakeClock(unixMicros(1_000_000));
+    const doc = new FakeDocumentTarget();
+
+    const unsubscribe = subscribeRtdbSseStream({
+      url: 'https://demo.firebaseio.com/live.json',
+      clock,
+      stallTimeoutMs: 0,
+      windowTarget: null,
+      documentTarget: doc,
+      createEventSource: () => {
+        const source = new FakeEventSource();
+        created.push(source);
+        return source;
+      },
+      onData: () => undefined,
+      onConnectionChange: () => undefined,
+    });
+
+    requireDefined(created[0]).emit('open', new Event('open'));
+    clock.advanceMs(120_000);
+    doc.visibilityState = 'visible';
+    doc.trigger('visibilitychange');
+    expect(created).toHaveLength(1);
+    expect(requireDefined(created[0]).closed).toBe(false);
+
+    unsubscribe();
+  });
+});
+
+describe('FirebaseRtdbAdapter incremental tree merging', () => {
+  it('classifies affected /live subtrees accurately', () => {
+    expect(affectedLiveSubtrees('/')).toEqual(['meta', 'standings_and_bracket', 'active_heat']);
+    expect(affectedLiveSubtrees('/meta')).toEqual(['meta']);
+    expect(affectedLiveSubtrees('/meta/updatedAt')).toEqual(['meta']);
+    expect(affectedLiveSubtrees('/standings_and_bracket/finals/0')).toEqual([
+      'standings_and_bracket',
+    ]);
+    expect(affectedLiveSubtrees('/active_heat/pilots/0/gate')).toEqual(['active_heat']);
+    expect(affectedLiveSubtrees('/other')).toEqual([]);
+  });
+
+  it('merges nested /meta/updatedAt and /active_heat/pilots patches without dropping siblings', () => {
+    const created: FakeEventSource[] = [];
+    const adapter = new FirebaseRtdbAdapter({
+      rtdbUrl: 'https://demo.firebaseio.com',
+      windowTarget: null,
+      documentTarget: null,
+      createEventSource: () => {
+        const source = new FakeEventSource();
+        created.push(source);
+        return source;
+      },
+    });
+
+    const metas: Array<LiveEventMeta | null> = [];
+    const brackets: LiveBracketState[] = [];
+    const heats: Array<LiveActiveHeat | null> = [];
+    adapter.subscribe({
+      onMeta: (m) => metas.push(m),
+      onBracket: (b) => brackets.push(b),
+      onActiveHeat: (h) => heats.push(h),
+      onConnectionChange: () => undefined,
+    });
+
+    const source = requireDefined(created[0]);
+    source.emit(
+      'put',
+      new MessageEvent('put', {
+        data: JSON.stringify({
+          path: '/',
+          data: {
+            meta: SAMPLE_META,
+            standings_and_bracket: SAMPLE_BRACKET,
+            active_heat: SAMPLE_HEAT,
+          },
+        }),
+      }),
+    );
+
+    source.emit(
+      'put',
+      new MessageEvent('put', {
+        data: JSON.stringify({
+          path: '/meta/updatedAt',
+          data: SAMPLE_META.updatedAt + 5_000_000,
+        }),
+      }),
+    );
+    expect(metas).toHaveLength(2);
+    expect(metas[1]).toEqual({ ...SAMPLE_META, updatedAt: SAMPLE_META.updatedAt + 5_000_000 });
+    expect(brackets).toHaveLength(1);
+    expect(heats).toHaveLength(1);
+
+    source.emit(
+      'patch',
+      new MessageEvent('patch', {
+        data: JSON.stringify({
+          path: '/active_heat/pilots',
+          data: {
+            '0': { ...requireDefined(SAMPLE_HEAT.pilots[0]), gate: 9, timeMs: 35_000 },
+          },
+        }),
+      }),
+    );
+    expect(heats).toHaveLength(2);
+    expect(requireDefined(heats[1]?.pilots[0]).gate).toBe(9);
+    expect(requireDefined(heats[1]?.pilots[0]).pilotName).toBe('VortexFPV');
+
+    source.emit(
+      'put',
+      new MessageEvent('put', {
+        data: JSON.stringify({
+          path: '/active_heat/pilots/0/gate',
+          data: 10,
+        }),
+      }),
+    );
+    expect(heats).toHaveLength(3);
+    expect(requireDefined(heats[2]?.pilots[0]).gate).toBe(10);
+
+    source.emit(
+      'put',
+      new MessageEvent('put', {
+        data: JSON.stringify({ path: '/active_heat', data: null }),
+      }),
+    );
+    expect(heats[3]).toBeNull();
+  });
+
+  it('replaces the local /live tree cleanly across stall reconnects and clears deleted subtrees', () => {
+    vi.useFakeTimers();
+    try {
+      const created: FakeEventSource[] = [];
+      const clock = new FakeClock(unixMicros(1_000_000));
+      const adapter = new FirebaseRtdbAdapter({
+        rtdbUrl: 'https://demo.firebaseio.com',
+        clock,
+        stallTimeoutMs: 45_000,
+        baseRetryMs: 1_000,
+        windowTarget: null,
+        documentTarget: null,
+        createEventSource: () => {
+          const source = new FakeEventSource();
+          created.push(source);
+          return source;
+        },
+      });
+
+      const metas: Array<LiveEventMeta | null> = [];
+      const heats: Array<LiveActiveHeat | null> = [];
+      const connections: boolean[] = [];
+      const unsubscribe = adapter.subscribe({
+        onMeta: (m) => metas.push(m),
+        onBracket: () => undefined,
+        onActiveHeat: (h) => heats.push(h),
+        onConnectionChange: (c) => connections.push(c),
+      });
+
+      const first = requireDefined(created[0]);
+      first.emit('open', new Event('open'));
+      first.emit(
+        'put',
+        new MessageEvent('put', {
+          data: JSON.stringify({
+            path: '/',
+            data: {
+              meta: SAMPLE_META,
+              standings_and_bracket: SAMPLE_BRACKET,
+              active_heat: SAMPLE_HEAT,
+            },
+          }),
+        }),
+      );
+      expect(metas).toHaveLength(1);
+      expect(heats).toEqual([SAMPLE_HEAT]);
+
+      // Stall triggers disconnect + retry; opening the new stream must not emit stale data before put.
+      clock.advanceMs(45_000);
+      vi.advanceTimersByTime(45_000);
+      vi.advanceTimersByTime(1_000);
+      const second = requireDefined(created[1]);
+      second.emit('open', new Event('open'));
+      expect(connections).toEqual([true, false, true]);
+      expect(metas).toHaveLength(1);
+      expect(heats).toHaveLength(1);
+
+      // Reconnect root put omits active_heat (deleted while disconnected) -> clears activeHeat.
+      const updatedMeta: LiveEventMeta = { ...SAMPLE_META, updatedAt: SAMPLE_META.updatedAt + 10_000 };
+      second.emit(
+        'put',
+        new MessageEvent('put', {
+          data: JSON.stringify({
+            path: '/',
+            data: {
+              meta: updatedMeta,
+              standings_and_bracket: SAMPLE_BRACKET,
+            },
+          }),
+        }),
+      );
+      expect(metas).toEqual([SAMPLE_META, updatedMeta]);
+      expect(heats).toEqual([SAMPLE_HEAT, null]);
+
+      unsubscribe();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves prototype-named keys when applying patches via Object.hasOwn', () => {
+    const merged = applyRtdbTreeEvent(
+      { constructor: 'keep-me', toString: 'keep-str', normal: 1 },
+      '/',
+      { normal: 2 },
+      false,
+    );
+    expect(merged.normal).toBe(2);
+    expect(merged.constructor).toBe('keep-me');
+    expect(merged.toString).toBe('keep-str');
   });
 });

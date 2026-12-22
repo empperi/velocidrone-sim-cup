@@ -657,6 +657,31 @@ fn warn_missing_firebase_auth(
     });
 }
 
+async fn warn_missing_cup_config(runner: &mut SessionRunner) {
+    let Some(target) = runner.outputs.cup_target.clone() else {
+        return;
+    };
+    match target.publisher.has_cup_config(&target.cup_id).await {
+        Ok(true) => {}
+        Ok(false) => {
+            let cup_id = target.cup_id;
+            runner.push_single_alert(DirectorAlert::SinkError {
+                sink: "cup_config".to_owned(),
+                message: format!(
+                    "Cup config missing at /cups/{cup_id}/config — results will not appear on Cup Standings until you run: vd-cli cup upsert-config <cup-config.json>"
+                ),
+            });
+        }
+        Err(err) => {
+            tracing::warn!(
+                error = %err,
+                cup_id = %target.cup_id,
+                "failed to verify cup config presence"
+            );
+        }
+    }
+}
+
 /// Orchestrates a live Velocidrone tournament session (`WebSocket` capture + `vd-core` + sinks)
 /// using [`DEFAULT_LIVE_HEARTBEAT_INTERVAL`] for `/live/meta` heartbeats.
 pub async fn run_live_session<C: Clock + Clone + 'static>(
@@ -717,6 +742,7 @@ pub async fn run_live_session_with_heartbeat<C: Clock + Clone + 'static>(
         &options.firebase_auth_source,
         &options.firebase_auth_env,
     );
+    warn_missing_cup_config(&mut runner).await;
     runner.publish_snapshot();
     run_live_runner(
         runner,
@@ -768,6 +794,7 @@ async fn setup_live_sinks(
         target_url,
         capture_path,
         retry_interval: options.retry_interval,
+        keepalive_interval: options.keepalive_interval,
         aux_shutdown_tx,
         aux_shutdown_rx,
         ws_handle,
@@ -780,6 +807,7 @@ struct LiveTaskContext {
     target_url: Url,
     capture_path: PathBuf,
     retry_interval: Duration,
+    keepalive_interval: Option<Duration>,
     aux_shutdown_tx: watch::Sender<bool>,
     aux_shutdown_rx: watch::Receiver<bool>,
     ws_handle: JoinHandle<Result<(), SinkError>>,
@@ -805,6 +833,7 @@ async fn run_live_runner<C: Clock + Clone + 'static>(
         ctx.target_url,
         ctx.capture_path,
         ctx.retry_interval,
+        ctx.keepalive_interval,
         clock.clone(),
         ctx.aux_shutdown_rx,
     );
@@ -857,6 +886,7 @@ fn resume_to_run_options(
         velocidrone_url: options.velocidrone_url,
         velocidrone_port: options.velocidrone_port,
         retry_interval: options.retry_interval,
+        keepalive_interval: options.keepalive_interval,
         capture_output: options.capture_output,
         checkpoint_path: options.checkpoint_path,
         export_path: options.export_path,
@@ -943,6 +973,7 @@ fn spawn_live_capture<C: Clock + 'static>(
     target_url: Url,
     output_path: PathBuf,
     retry_interval: Duration,
+    keepalive_interval: Option<Duration>,
     clock: C,
     shutdown_rx: watch::Receiver<bool>,
 ) -> LiveCaptureSpawn {
@@ -950,6 +981,7 @@ fn spawn_live_capture<C: Clock + 'static>(
         target_url,
         output_path,
         retry_interval,
+        keepalive_interval,
         initial_note: None,
         cli_version: env!("CARGO_PKG_VERSION").to_owned(),
         rate_config: RateMonitorConfig::default(),

@@ -73,6 +73,14 @@ impl Default for EventSection {
     }
 }
 
+/// Default interval in milliseconds between outgoing Velocidrone keep-alive pings (`5000`).
+pub const DEFAULT_KEEPALIVE_MS: u64 = 5000;
+
+/// Converts a millisecond keep-alive setting into an optional [`Duration`]; `0` disables pings.
+pub fn resolve_keepalive_interval(keepalive_ms: u64) -> Option<Duration> {
+    (keepalive_ms > 0).then(|| Duration::from_millis(keepalive_ms))
+}
+
 /// `[velocidrone]` TOML section configuring upstream telemetry connection settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -83,6 +91,8 @@ pub struct VelocidroneSection {
     pub port: u16,
     /// Delay in milliseconds before reconnecting after an error or disconnect (default `2000`).
     pub retry_ms: u64,
+    /// Interval in milliseconds between outgoing keep-alive pings (`0` disables, default `5000`).
+    pub keepalive_ms: u64,
 }
 
 impl Default for VelocidroneSection {
@@ -91,6 +101,7 @@ impl Default for VelocidroneSection {
             url: None,
             port: 60003,
             retry_ms: 2000,
+            keepalive_ms: DEFAULT_KEEPALIVE_MS,
         }
     }
 }
@@ -143,6 +154,8 @@ pub struct ResolvedRunOptions {
     pub velocidrone_port: u16,
     /// Reconnect delay between failed attempts or disconnects.
     pub retry_interval: Duration,
+    /// Optional interval between outgoing Velocidrone keep-alive pings (`None` disables).
+    pub keepalive_interval: Option<Duration>,
     /// Optional explicit `.jsonl` capture path; `None` selects timestamped default.
     pub capture_output: Option<PathBuf>,
     /// Atomic checkpoint JSON file path.
@@ -209,6 +222,8 @@ pub struct ResolvedResumeOptions {
     pub velocidrone_port: u16,
     /// Reconnect delay between failed attempts or disconnects.
     pub retry_interval: Duration,
+    /// Optional interval between outgoing Velocidrone keep-alive pings (`None` disables).
+    pub keepalive_interval: Option<Duration>,
     /// Optional explicit `.jsonl` capture path; `None` selects timestamped default.
     pub capture_output: Option<PathBuf>,
     /// Optional explicit final `EventResult` JSON export path.
@@ -557,6 +572,7 @@ pub fn merge_run_config(base: CliConfig, args: &RunArgs) -> anyhow::Result<Resol
     let (velocidrone_url, velocidrone_port) =
         resolve_velocidrone_endpoint(&base.velocidrone, args.url.as_deref(), args.port);
     let retry_ms = args.retry_ms.unwrap_or(base.velocidrone.retry_ms);
+    let keepalive_ms = args.keepalive_ms.unwrap_or(base.velocidrone.keepalive_ms);
     let local_ws_addr = parse_local_ws_addr(&base.sinks.local_ws_addr, args.local_ws.as_deref())?;
 
     Ok(ResolvedRunOptions {
@@ -564,6 +580,7 @@ pub fn merge_run_config(base: CliConfig, args: &RunArgs) -> anyhow::Result<Resol
         velocidrone_url,
         velocidrone_port,
         retry_interval: Duration::from_millis(retry_ms),
+        keepalive_interval: resolve_keepalive_interval(keepalive_ms),
         capture_output: args.capture_out.clone(),
         checkpoint_path: args
             .checkpoint
@@ -630,6 +647,7 @@ pub fn merge_resume_config(
     let (velocidrone_url, velocidrone_port) =
         resolve_velocidrone_endpoint(&base.velocidrone, args.url.as_deref(), args.port);
     let retry_ms = args.retry_ms.unwrap_or(base.velocidrone.retry_ms);
+    let keepalive_ms = args.keepalive_ms.unwrap_or(base.velocidrone.keepalive_ms);
     let local_ws_addr = parse_local_ws_addr(&base.sinks.local_ws_addr, args.local_ws.as_deref())?;
 
     Ok(ResolvedResumeOptions {
@@ -637,6 +655,7 @@ pub fn merge_resume_config(
         velocidrone_url,
         velocidrone_port,
         retry_interval: Duration::from_millis(retry_ms),
+        keepalive_interval: resolve_keepalive_interval(keepalive_ms),
         capture_output: args.capture_out.clone(),
         export_path: args.export.clone().or(base.sinks.export_path),
         local_ws_addr,

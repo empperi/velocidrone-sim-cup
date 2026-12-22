@@ -9,7 +9,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode, header::AUTHORIZATION};
-use axum::routing::{patch, put};
+use axum::routing::{get, patch, put};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use tempfile::tempdir;
@@ -110,6 +110,17 @@ where
     .map_err(|_| anyhow::anyhow!("timed out waiting for snapshot condition: {label}"))?
 }
 
+async fn accept_until_stopped(
+    listener: TcpListener,
+    stop_rx: &mut watch::Receiver<bool>,
+) -> Option<tokio::net::TcpStream> {
+    let accepted = tokio::select! {
+        res = listener.accept() => res.ok(),
+        _ = stop_rx.wait_for(|stop| *stop) => None,
+    };
+    accepted.map(|(stream, _)| stream)
+}
+
 async fn spawn_mock_ws_server(
     frames: Vec<String>,
     gate_rx: Option<oneshot::Receiver<()>>,
@@ -119,7 +130,7 @@ async fn spawn_mock_ws_server(
     let (stop_tx, mut stop_rx) = watch::channel(false);
 
     let handle = tokio::spawn(async move {
-        let Ok((stream, _)) = listener.accept().await else {
+        let Some(stream) = accept_until_stopped(listener, &mut stop_rx).await else {
             return;
         };
         let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
@@ -326,6 +337,7 @@ async fn run_initial_live_capture_phase(
         velocidrone_url: Some(format!("ws://{ws_addr}")),
         velocidrone_port: ws_addr.port(),
         retry_interval: Duration::from_millis(50),
+        keepalive_interval: None,
         capture_output: Some(capture_path.clone()),
         checkpoint_path: checkpoint_path.to_path_buf(),
         export_path: Some(export_path.to_path_buf()),
@@ -377,6 +389,7 @@ async fn run_resumed_finals_phase(
         velocidrone_url: Some(format!("ws://{ws_addr}")),
         velocidrone_port: ws_addr.port(),
         retry_interval: Duration::from_millis(50),
+        keepalive_interval: None,
         capture_output: Some(dir.join("resumed.jsonl")),
         export_path: Some(export_path.to_path_buf()),
         local_ws_addr: loopback_ephemeral(),
@@ -725,6 +738,7 @@ struct MockRtdbCall {
 struct MockSessionRtdbState {
     calls: Arc<Mutex<Vec<MockRtdbCall>>>,
     fail_cup_put: Arc<Mutex<Option<(StatusCode, String)>>>,
+    cup_config_response: Arc<Mutex<(StatusCode, Value)>>,
 }
 
 fn extract_auth(headers: &HeaderMap, query: &HashMap<String, String>) -> Option<String> {
@@ -769,6 +783,23 @@ async fn mock_live_delete(
     (StatusCode::OK, "null".to_owned())
 }
 
+async fn mock_cup_config_get(
+    State(state): State<MockSessionRtdbState>,
+    AxumPath((cup_id, file)): AxumPath<(String, String)>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> (StatusCode, String) {
+    state.calls.lock().await.push(MockRtdbCall {
+        method: "GET".to_owned(),
+        path: format!("/cups/{cup_id}/{file}"),
+        ns: query.get("ns").cloned(),
+        auth: extract_auth(&headers, &query),
+        body: Value::Null,
+    });
+    let (status, body) = state.cup_config_response.lock().await.clone();
+    (status, body.to_string())
+}
+
 async fn mock_cup_race_put(
     State(state): State<MockSessionRtdbState>,
     AxumPath((cup_id, race_file)): AxumPath<(String, String)>,
@@ -800,12 +831,14 @@ async fn spawn_mock_session_rtdb(
     let state = MockSessionRtdbState {
         calls: Arc::new(Mutex::new(Vec::new())),
         fail_cup_put: Arc::new(Mutex::new(fail_cup_put)),
+        cup_config_response: Arc::new(Mutex::new((StatusCode::OK, Value::Null))),
     };
     let app = Router::new()
         .route(
             "/live/{file}",
             patch(mock_live_patch).delete(mock_live_delete),
         )
+        .route("/cups/{cup_id}/{file}", get(mock_cup_config_get))
         .route("/cups/{cup_id}/races/{race_file}", put(mock_cup_race_put))
         .with_state(state.clone());
     let listener = TcpListener::bind(loopback_ephemeral()).await?;
@@ -1087,6 +1120,7 @@ fn heartbeat_run_options(
         velocidrone_url: Some(format!("ws://{ws_addr}")),
         velocidrone_port: ws_addr.port(),
         retry_interval: Duration::from_millis(50),
+        keepalive_interval: None,
         capture_output: Some(dir.join("live_heartbeat.jsonl")),
         checkpoint_path,
         export_path: Some(dir.join("event-result.json")),
@@ -1170,5 +1204,146 @@ async fn live_session_emits_heartbeat_meta_and_marks_offline_on_shutdown() -> an
 
     let _ = rtdb_stop.send(true);
     let _ = rtdb_handle.await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_session_sends_keepalive_ping_to_upstream_server() -> anyhow::Result<()> {
+    let listener = TcpListener::bind(loopback_ephemeral()).await?;
+    let ws_addr = listener.local_addr()?;
+    let server_task = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await?;
+        let mut ws = tokio_tungstenite::accept_async(stream).await?;
+        let frame = tokio::time::timeout(Duration::from_secs(2), ws.next())
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("stream ended before keep-alive ping"))??;
+        anyhow::Ok(frame)
+    });
+
+    let dir = tempdir()?;
+    let run_options = ResolvedRunOptions {
+        event_config: sample_event_config(),
+        velocidrone_url: Some(format!("ws://{ws_addr}")),
+        velocidrone_port: ws_addr.port(),
+        retry_interval: Duration::from_millis(50),
+        keepalive_interval: Some(Duration::from_millis(30)),
+        capture_output: Some(dir.path().join("keepalive_live.jsonl")),
+        checkpoint_path: dir.path().join("cp.json"),
+        export_path: Some(dir.path().join("export.json")),
+        local_ws_addr: loopback_ephemeral(),
+        firebase_url: None,
+        firebase_auth_env: "VD_FIREBASE_AUTH".to_owned(),
+        firebase_api_key: None,
+        firebase_auth_file: None,
+        firebase_auth_source: FirebaseAuthSource::None,
+        cup_id: None,
+        headless: true,
+    };
+    let (handles, channels) = session_channel_pair(run_options.local_ws_addr, false, None);
+    let live_task = tokio::spawn(run_live_session(
+        run_options,
+        SharedClock(Arc::new(FakeClock::new(UnixMicros::from_micros(1_000_000)))),
+        None,
+        channels,
+    ));
+
+    let received = server_task.await??;
+    assert_eq!(received, Message::Text(r#"{"command":"ping"}"#.into()));
+
+    let _ = handles.shutdown_tx.send(true);
+    let _ = live_task.await??;
+    Ok(())
+}
+
+async fn run_cup_config_startup_check(
+    cup_config_response: (StatusCode, Value),
+) -> anyhow::Result<(SessionSnapshot, Vec<MockRtdbCall>)> {
+    let dir = tempdir()?;
+    let (rtdb_addr, mock_state, rtdb_stop, rtdb_handle) = spawn_mock_session_rtdb(None).await?;
+    *mock_state.cup_config_response.lock().await = cup_config_response;
+    let (ws_addr, ws_stop_tx, ws_task) = spawn_mock_ws_server(Vec::new(), None).await?;
+    let mut run_options = heartbeat_run_options(
+        dir.path(),
+        ws_addr,
+        rtdb_addr,
+        dir.path().join("session_checkpoint.json"),
+    );
+    run_options.cup_id = Some("2026-demo".to_owned());
+    let (mut handles, channels) = session_channel_pair(run_options.local_ws_addr, true, None);
+    let clock = SharedClock(Arc::new(FakeClock::new(UnixMicros::from_micros(
+        1_750_000_000_000_000,
+    ))));
+    let live_task = tokio::spawn(run_live_session(run_options, clock, None, channels));
+
+    let snap = wait_for_snapshot(
+        &mut handles.snapshot_rx,
+        |s| {
+            s.recent_logs
+                .iter()
+                .any(|line| line.contains("Live session started"))
+        },
+        "live session startup after cup config check",
+    )
+    .await?;
+
+    let _ = handles.shutdown_tx.send(true);
+    let _ = ws_stop_tx.send(true);
+    let _ = live_task.await??;
+    let _ = ws_task.await;
+    let calls = mock_state.calls.lock().await.clone();
+    let _ = rtdb_stop.send(true);
+    let _ = rtdb_handle.await;
+    Ok((snap, calls))
+}
+
+#[tokio::test]
+async fn live_session_warns_when_cup_config_missing() -> anyhow::Result<()> {
+    let (snap, calls) = run_cup_config_startup_check((StatusCode::OK, Value::Null)).await?;
+    assert!(calls.iter().any(|c| {
+        c.method == "GET"
+            && c.path == "/cups/2026-demo/config.json"
+            && c.ns.as_deref() == Some("demo-rtdb")
+            && c.auth.as_deref() == Some("owner")
+    }));
+    assert!(snap.alerts.iter().any(|alert| matches!(
+        alert,
+        DirectorAlert::SinkError { sink, message }
+            if sink == "cup_config"
+                && message.contains("/cups/2026-demo/config")
+                && message.contains("vd-cli cup upsert-config")
+    )));
+    assert!(
+        snap.recent_logs
+            .iter()
+            .any(|line| line.contains("cup_config") && line.contains("/cups/2026-demo/config"))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_session_emits_no_cup_config_warning_when_present() -> anyhow::Result<()> {
+    let config_json = serde_json::json!({ "cupId": "2026-demo", "title": "Demo Cup" });
+    let (snap, calls) = run_cup_config_startup_check((StatusCode::OK, config_json)).await?;
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.method == "GET" && c.path == "/cups/2026-demo/config.json")
+    );
+    assert!(!snap.alerts.iter().any(
+        |alert| matches!(alert, DirectorAlert::SinkError { sink, .. } if sink == "cup_config")
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_session_starts_cleanly_when_cup_config_check_returns_500() -> anyhow::Result<()> {
+    let (snap, _calls) = run_cup_config_startup_check((
+        StatusCode::INTERNAL_SERVER_ERROR,
+        serde_json::json!({ "error": "boom" }),
+    ))
+    .await?;
+    assert!(!snap.alerts.iter().any(
+        |alert| matches!(alert, DirectorAlert::SinkError { sink, .. } if sink == "cup_config")
+    ));
     Ok(())
 }

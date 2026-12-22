@@ -914,6 +914,49 @@ describe('LiveRaceView', () => {
       vi.useRealTimers();
     }
   });
+
+  it('keeps dashboard visible with amber Reconnecting badge during transient disconnect', async () => {
+    vi.useFakeTimers();
+    try {
+      const baseMicros = unixMicros(1_700_000_000_000_000);
+      const clock = new FakeClock(baseMicros);
+      const adapter = new FakeRaceFeedAdapter();
+      const wrapper = mount(LiveRaceView, {
+        ...ROUTER_STUB,
+        props: { adapter, clock },
+      });
+
+      adapter.emitConnectionChange(true);
+      adapter.emitMeta({
+        eventId: '11-reconnect',
+        title: 'Resilient Live Cup',
+        trackName: 'Arena',
+        phase: 'finalsRunning',
+        active: true,
+        updatedAt: baseMicros,
+      });
+      await wrapper.vm.$nextTick();
+      expect(wrapper.find('.live-dot').exists()).toBe(true);
+      expect(wrapper.find('[data-testid="reconnecting-badge"]').exists()).toBe(false);
+
+      adapter.emitConnectionChange(false);
+      await wrapper.vm.$nextTick();
+      expect(wrapper.find('[data-testid="live-header"]').text()).toContain('Resilient Live Cup');
+      expect(wrapper.find('[data-testid="live-offline"]').exists()).toBe(false);
+      expect(wrapper.find('.live-dot').exists()).toBe(false);
+      const badge = wrapper.find('[data-testid="reconnecting-badge"]');
+      expect(badge.exists()).toBe(true);
+      expect(badge.classes()).toContain('badge-amber');
+      expect(badge.text()).toContain('Reconnecting…');
+
+      adapter.emitConnectionChange(true);
+      await wrapper.vm.$nextTick();
+      expect(wrapper.find('[data-testid="reconnecting-badge"]').exists()).toBe(false);
+      expect(wrapper.find('.live-dot').exists()).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 const MOBILE_MOUNT_OPTS = {

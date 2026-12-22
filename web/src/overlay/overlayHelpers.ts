@@ -232,7 +232,7 @@ export function resolveOverlayMode(
   bracket: LiveBracketState | null,
   activeHeat: LiveActiveHeat | null,
 ): OverlayDisplayMode {
-  if (options.demo === false && status !== 'live') {
+  if (options.demo === false && status !== 'live' && status !== 'reconnecting') {
     return 'hidden';
   }
   if (options.scene !== 'auto') {

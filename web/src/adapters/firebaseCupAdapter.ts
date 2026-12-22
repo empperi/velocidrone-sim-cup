@@ -1,6 +1,5 @@
 import { cupDatasets, type CupDataset } from 'virtual:cup-data';
 import { computeCupStandings, type CupStandingsSummary, type RaceArchiveEntry } from '../cup-aggregator/aggregate';
-import type { EventSourceLike } from './firebaseRtdbAdapter';
 import {
   isRecord,
   normalizeCupConfig,
@@ -8,8 +7,11 @@ import {
   parseCupConfig,
   parseEventResult,
 } from './parsers';
-import { parseRtdbSseEvent } from './rtdbNormalize';
+import { applyRtdbTreeEvent } from './rtdbNormalize';
+import { subscribeRtdbSseStream, type RtdbSseTransportOptions } from './rtdbSseStream';
 import { buildRtdbEndpointUrl } from './rtdbUrl';
+
+export { applyRtdbTreeEvent };
 
 /**
  * Active Cup data source mode.
@@ -53,62 +55,8 @@ export interface CupFeedAdapter {
 /**
  * Configuration options for {@link FirebaseCupAdapter}.
  */
-export interface FirebaseCupAdapterOptions {
+export interface FirebaseCupAdapterOptions extends RtdbSseTransportOptions {
   readonly rtdbUrl: string;
-  readonly createEventSource?: (url: string) => EventSourceLike;
-}
-
-function applyPatchToRecord(
-  base: Record<string, unknown>,
-  patch: Record<string, unknown>,
-): Record<string, unknown> {
-  const retainedEntries = Object.entries(base).filter(([key]) => !(key in patch));
-  const updatedEntries = Object.entries(patch).filter(
-    ([, value]) => value !== null && value !== undefined,
-  );
-  return Object.fromEntries([...retainedEntries, ...updatedEntries]);
-}
-
-function applyLeafUpdate(current: unknown, data: unknown, isPut: boolean): unknown {
-  if (isPut) {
-    return data;
-  }
-  if (!isRecord(data)) {
-    return current;
-  }
-  return applyPatchToRecord(isRecord(current) ? current : {}, data);
-}
-
-function updateAtPath(
-  current: unknown,
-  segments: readonly string[],
-  data: unknown,
-  isPut: boolean,
-): unknown {
-  const [head, ...tail] = segments;
-  if (head === undefined) {
-    return applyLeafUpdate(current, data, isPut);
-  }
-  const base = isRecord(current) ? current : {};
-  const updatedChild = updateAtPath(base[head], tail, data, isPut);
-  if (updatedChild === null || updatedChild === undefined) {
-    return Object.fromEntries(Object.entries(base).filter(([key]) => key !== head));
-  }
-  return { ...base, [head]: updatedChild };
-}
-
-/**
- * Applies an RTDB SSE `put` or `patch` event against an immutable `/cups` JSON tree snapshot.
- */
-export function applyRtdbTreeEvent(
-  tree: Record<string, unknown>,
-  path: string,
-  data: unknown,
-  isPut: boolean,
-): Record<string, unknown> {
-  const segments = path.split('/').filter((segment) => segment.length > 0);
-  const updated = updateAtPath(tree, segments, data, isPut);
-  return isRecord(updated) ? updated : {};
 }
 
 function parseCupRaces(rawRaces: unknown): readonly RaceArchiveEntry[] | null {
@@ -161,48 +109,42 @@ export function parseCupDatasetsFromTree(
 }
 
 /**
- * {@link CupFeedAdapter} streaming `/cups.json` from Firebase RTDB via native `EventSource` SSE.
+ * {@link CupFeedAdapter} streaming `/cups.json` from Firebase RTDB via resilient SSE.
  */
 export class FirebaseCupAdapter implements CupFeedAdapter {
   private readonly streamUrl: string;
-  private readonly createEventSource: (url: string) => EventSourceLike;
+  private readonly transportOptions: RtdbSseTransportOptions;
 
   /**
    * Creates an RTDB Server-Sent Events adapter targeting `/cups.json` on `options.rtdbUrl`.
    */
   public constructor(options: FirebaseCupAdapterOptions) {
     this.streamUrl = buildRtdbEndpointUrl(options.rtdbUrl, '/cups.json');
-    this.createEventSource = options.createEventSource ?? ((url) => new EventSource(url));
+    this.transportOptions = {
+      createEventSource: options.createEventSource,
+      clock: options.clock,
+      stallTimeoutMs: options.stallTimeoutMs,
+      baseRetryMs: options.baseRetryMs,
+      maxRetryMs: options.maxRetryMs,
+      windowTarget: options.windowTarget,
+      documentTarget: options.documentTarget,
+    };
   }
 
   /**
    * Subscribes to RTDB `put` and `patch` SSE events on `/cups.json`.
    */
   public subscribe(callbacks: CupFeedCallbacks): () => void {
-    const source = this.createEventSource(this.streamUrl);
     let tree: Record<string, unknown> = {};
-
-    const handleStreamEvent = (isPut: boolean) => (event: Event): void => {
-      const parsed = parseRtdbSseEvent(event);
-      if (parsed === null) {
-        return;
-      }
-      tree = applyRtdbTreeEvent(tree, parsed.path, parsed.data, isPut);
-      callbacks.onDatasets(parseCupDatasetsFromTree(tree));
-    };
-
-    source.addEventListener('open', () => {
-      callbacks.onConnectionChange(true);
+    return subscribeRtdbSseStream({
+      ...this.transportOptions,
+      url: this.streamUrl,
+      onConnectionChange: (connected) => callbacks.onConnectionChange(connected),
+      onData: (path, data, isPut) => {
+        tree = applyRtdbTreeEvent(tree, path, data, isPut);
+        callbacks.onDatasets(parseCupDatasetsFromTree(tree));
+      },
     });
-    source.addEventListener('error', () => {
-      callbacks.onConnectionChange(false);
-    });
-    source.addEventListener('put', handleStreamEvent(true));
-    source.addEventListener('patch', handleStreamEvent(false));
-
-    return (): void => {
-      source.close();
-    };
   }
 }
 

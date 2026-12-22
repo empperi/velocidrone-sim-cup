@@ -158,7 +158,14 @@ function stepClass(step: number): string {
             >
               All Finals Complete · Pending Commit
             </span>
-            <span class="badge badge-live">
+            <span
+              v-if="status === 'reconnecting'"
+              class="badge badge-amber"
+              data-testid="reconnecting-badge"
+            >
+              Reconnecting…
+            </span>
+            <span v-else class="badge badge-live">
               <span class="live-dot" />
               Live
             </span>

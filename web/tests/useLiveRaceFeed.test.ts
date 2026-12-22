@@ -4,6 +4,7 @@ import { FakeRaceFeedAdapter } from '../src/adapters/fakeAdapter';
 import { FakeClock, unixMicros } from '../src/clock';
 import {
   DEFAULT_LIVE_STALE_TIMEOUT_MS,
+  DEFAULT_RECONNECT_GRACE_MS,
   DEFAULT_STALE_CHECK_INTERVAL_MS,
   isMetaStale,
   useLiveRaceFeed,
@@ -132,7 +133,7 @@ describe('useLiveRaceFeed', () => {
     adapter.emitActiveHeat(makeActiveHeat(5_000, 4));
 
     adapter.emitConnectionChange(false);
-    expect(feed.status.value).toBe('offline');
+    expect(feed.status.value).toBe('reconnecting');
 
     adapter.emitConnectionChange(true);
     adapter.emitMeta(makeMeta(1_000, 'Run 2 Event'));
@@ -210,6 +211,116 @@ describe('useLiveRaceFeed', () => {
       expect(feed.status.value).toBe('live');
 
       stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stays reconnecting for the grace window on transient disconnect and preserves live data', () => {
+    vi.useFakeTimers();
+    try {
+      const baseMicros = unixMicros(1_700_000_000_000_000);
+      const clock = new FakeClock(baseMicros);
+      const adapter = new FakeRaceFeedAdapter();
+      const { feed, stop } = mountFeed(adapter, { clock });
+
+      adapter.emitConnectionChange(true);
+      adapter.emitMeta(makeMeta(baseMicros, 'Grace Event'));
+      adapter.emitBracket(makeBracket(baseMicros, 'GracePilot'));
+      adapter.emitActiveHeat(makeActiveHeat(baseMicros, 2));
+      expect(feed.status.value).toBe('live');
+
+      adapter.emitConnectionChange(false);
+      expect(feed.status.value).toBe('reconnecting');
+      expect(feed.meta.value?.title).toBe('Grace Event');
+      expect(feed.bracket.value?.timeTrials[0]?.pilotName).toBe('GracePilot');
+      expect(feed.activeHeat.value?.heatNumber).toBe(2);
+
+      // Repeated disconnect notifications must not extend the original grace window.
+      clock.advanceMs(5_000);
+      vi.advanceTimersByTime(5_000);
+      adapter.emitConnectionChange(false);
+      expect(feed.status.value).toBe('reconnecting');
+
+      clock.advanceMs(DEFAULT_RECONNECT_GRACE_MS - 5_000);
+      vi.advanceTimersByTime(DEFAULT_RECONNECT_GRACE_MS - 5_000);
+      expect(feed.status.value).toBe('reconnecting');
+
+      clock.advanceMs(1);
+      vi.advanceTimersByTime(1);
+      expect(feed.status.value).toBe('offline');
+
+      // Reconnecting restores live immediately.
+      adapter.emitConnectionChange(true);
+      expect(feed.status.value).toBe('live');
+
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears reconnect grace immediately on reconnect and flips offline immediately when inactive or empty', () => {
+    vi.useFakeTimers();
+    try {
+      const baseMicros = unixMicros(1_700_000_000_000_000);
+      const clock = new FakeClock(baseMicros);
+      const adapter = new FakeRaceFeedAdapter();
+      const { feed, stop } = mountFeed(adapter, { clock });
+
+      adapter.emitConnectionChange(true);
+      adapter.emitMeta(makeMeta(baseMicros, 'Recoverable'));
+      adapter.emitConnectionChange(false);
+      expect(feed.status.value).toBe('reconnecting');
+
+      clock.advanceMs(3_000);
+      vi.advanceTimersByTime(3_000);
+      adapter.emitConnectionChange(true);
+      expect(feed.status.value).toBe('live');
+
+      // Old grace timer must have been cancelled.
+      clock.advanceMs(DEFAULT_RECONNECT_GRACE_MS + 1);
+      vi.advanceTimersByTime(DEFAULT_RECONNECT_GRACE_MS + 1);
+      expect(feed.status.value).toBe('live');
+
+      // Inactive meta drops straight to offline on disconnect.
+      adapter.emitMeta({ ...makeMeta(clock.now(), 'Ended'), active: false });
+      adapter.emitConnectionChange(false);
+      expect(feed.status.value).toBe('offline');
+
+      // Null meta drops straight to offline on disconnect.
+      adapter.emitConnectionChange(true);
+      adapter.emitMeta(null);
+      adapter.emitConnectionChange(false);
+      expect(feed.status.value).toBe('offline');
+
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('flips offline immediately on disconnect when reconnectGraceMs is 0 or meta is stale', () => {
+    vi.useFakeTimers();
+    try {
+      const baseMicros = unixMicros(1_700_000_000_000_000);
+      const clock = new FakeClock(baseMicros);
+      const zeroGraceAdapter = new FakeRaceFeedAdapter();
+      const zeroGrace = mountFeed(zeroGraceAdapter, { clock, reconnectGraceMs: 0 });
+      zeroGraceAdapter.emitConnectionChange(true);
+      zeroGraceAdapter.emitMeta(makeMeta(baseMicros, 'Zero Grace'));
+      zeroGraceAdapter.emitConnectionChange(false);
+      expect(zeroGrace.feed.status.value).toBe('offline');
+      zeroGrace.stop();
+
+      const staleAdapter = new FakeRaceFeedAdapter();
+      const staleFeed = mountFeed(staleAdapter, { clock });
+      staleAdapter.emitConnectionChange(true);
+      staleAdapter.emitMeta(makeMeta(baseMicros, 'Stale Active'));
+      clock.advanceMs(DEFAULT_LIVE_STALE_TIMEOUT_MS + 1);
+      staleAdapter.emitConnectionChange(false);
+      expect(staleFeed.feed.status.value).toBe('offline');
+      staleFeed.stop();
     } finally {
       vi.useRealTimers();
     }

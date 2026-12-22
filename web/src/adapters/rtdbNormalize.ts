@@ -219,3 +219,66 @@ export function normalizeEventResult(value: unknown): unknown {
     overallStandings: normalizeArrayItems(value.overallStandings, normalizeOverallStanding),
   };
 }
+
+function toPatchBase(current: unknown): Record<string, unknown> {
+  if (isRecord(current)) {
+    return current;
+  }
+  if (Array.isArray(current)) {
+    return Object.fromEntries(current.map((item, idx) => [String(idx), item]));
+  }
+  return {};
+}
+
+function applyPatchToRecord(
+  base: Record<string, unknown>,
+  patch: Record<string, unknown>,
+): Record<string, unknown> {
+  const retainedEntries = Object.entries(base).filter(([key]) => !Object.hasOwn(patch, key));
+  const updatedEntries = Object.entries(patch).filter(
+    ([, value]) => value !== null && value !== undefined,
+  );
+  return Object.fromEntries([...retainedEntries, ...updatedEntries]);
+}
+
+function applyLeafUpdate(current: unknown, data: unknown, isPut: boolean): unknown {
+  if (isPut) {
+    return data;
+  }
+  if (!isRecord(data)) {
+    return current;
+  }
+  return applyPatchToRecord(toPatchBase(current), data);
+}
+
+function updateAtPath(
+  current: unknown,
+  segments: readonly string[],
+  data: unknown,
+  isPut: boolean,
+): unknown {
+  const [head, ...tail] = segments;
+  if (head === undefined) {
+    return applyLeafUpdate(current, data, isPut);
+  }
+  const base = toPatchBase(current);
+  const updatedChild = updateAtPath(base[head], tail, data, isPut);
+  if (updatedChild === null || updatedChild === undefined) {
+    return Object.fromEntries(Object.entries(base).filter(([key]) => key !== head));
+  }
+  return { ...base, [head]: updatedChild };
+}
+
+/**
+ * Applies an RTDB SSE `put` or `patch` event against an immutable JSON tree snapshot.
+ */
+export function applyRtdbTreeEvent(
+  tree: Record<string, unknown>,
+  path: string,
+  data: unknown,
+  isPut: boolean,
+): Record<string, unknown> {
+  const segments = path.split('/').filter((segment) => segment.length > 0);
+  const updated = updateAtPath(tree, segments, data, isPut);
+  return isRecord(updated) ? updated : {};
+}

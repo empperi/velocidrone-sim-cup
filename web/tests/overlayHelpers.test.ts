@@ -121,6 +121,18 @@ describe('resolveOverlayMode', () => {
     expect(
       resolveOverlayMode(defaultOpts, 'connecting', DEMO_EVENT_META, DEMO_BRACKET_STATE, DEMO_ACTIVE_HEAT),
     ).toBe('hidden');
+    expect(
+      resolveOverlayMode(defaultOpts, 'reconnecting', DEMO_EVENT_META, DEMO_BRACKET_STATE, DEMO_ACTIVE_HEAT),
+    ).toBe('heat-tower');
+    expect(
+      resolveOverlayMode(
+        parseOverlayOptions('?scene=bracket'),
+        'reconnecting',
+        DEMO_EVENT_META,
+        DEMO_BRACKET_STATE,
+        null,
+      ),
+    ).toBe('bracket-full');
 
     expect(
       resolveOverlayMode(parseOverlayOptions('?demo=1'), 'offline', DEMO_EVENT_META, DEMO_BRACKET_STATE, DEMO_ACTIVE_HEAT),

@@ -92,6 +92,9 @@ pub struct RunArgs {
     /// Delay in milliseconds before reconnecting after a failed attempt or disconnect.
     #[arg(long = "retry-ms")]
     pub retry_ms: Option<u64>,
+    /// Interval in milliseconds between outgoing keep-alive pings (`0` disables).
+    #[arg(long = "keepalive-ms")]
+    pub keepalive_ms: Option<u64>,
     /// Destination `.jsonl` capture path (defaults to `captures/capture-YYYYMMDD-HHMMSS.jsonl`).
     #[arg(long = "capture-out")]
     pub capture_out: Option<PathBuf>,
@@ -187,6 +190,9 @@ pub struct ResumeArgs {
     /// Delay in milliseconds before reconnecting after a failed attempt or disconnect.
     #[arg(long = "retry-ms")]
     pub retry_ms: Option<u64>,
+    /// Interval in milliseconds between outgoing keep-alive pings (`0` disables).
+    #[arg(long = "keepalive-ms")]
+    pub keepalive_ms: Option<u64>,
     /// Destination `.jsonl` capture path (defaults to `captures/capture-YYYYMMDD-HHMMSS.jsonl`).
     #[arg(long = "capture-out")]
     pub capture_out: Option<PathBuf>,
@@ -415,6 +421,9 @@ pub struct CaptureArgs {
     /// Delay in milliseconds before reconnecting after a failed attempt or disconnect.
     #[arg(long = "retry-ms", default_value_t = 2000)]
     pub retry_ms: u64,
+    /// Interval in milliseconds between outgoing keep-alive pings (`0` disables).
+    #[arg(long = "keepalive-ms", default_value_t = 5000)]
+    pub keepalive_ms: u64,
     /// Optional initial marker note recorded at the start of the session.
     #[arg(long)]
     pub note: Option<String>,
